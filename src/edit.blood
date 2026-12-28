@@ -1,6 +1,6 @@
 /// The SQL editor's text model: a caret, a selection and undo over plain text. No drawing here.
 /// Positions are byte offsets that always sit between characters.
-namespace vein
+namespace tablehatch
 
 const UNDO_MAX: u64 = 200
 

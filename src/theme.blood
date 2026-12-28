@@ -1,5 +1,5 @@
 /// Colors, and the small building blocks every view is made of.
-namespace vein
+namespace tablehatch
 
 pub const RAIL_W: f32 = 56.0
 pub const TOP_H: f32 = 46.0

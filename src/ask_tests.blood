@@ -1,5 +1,5 @@
 /// The assistant: where the key may go, what the model may do, and answers that make no sense.
-namespace vein
+namespace tablehatch
 
 priv fn job(ai: AiAccess) -> AskJob {
     AskJob { gen: 1, profile: Profile { id: "a", name: "Shop", engine: .Sqlite, ai }, password: "", schema: "", base: AI_HOMES[0].clone(), key: "k", model: "m", question: "How many?", before: [] }
@@ -148,16 +148,16 @@ priv fn ask_live(j: AskJob, cut: bool) -> AskTurn needs { DbSys, std.sys.Env, st
     turn
 }
 
-/// VEIN_TEST_AI is the address of a stand-in provider that knows these questions.
+/// TABLEHATCH_TEST_AI is the address of a stand-in provider that knows these questions.
 test "ask: through curl, to a stand-in provider" {
     provide { DbSys, std.sys.Env.Snapshot, std.tasks.Tasks = std.tasks.PoolTasks } {
-        if std.sys.Env.var("VEIN_TEST_AI") is .Some(base) {
-            let dir = std.r#test.TempDir.with_prefix("vein-ask")?
+        if std.sys.Env.var("TABLEHATCH_TEST_AI") is .Some(base) {
+            let dir = std.r#test.TempDir.with_prefix("tablehatch-ask")?
             let p = Profile { id: "a", name: "Shop", engine: .Sqlite, path: std.path.join(dir.path(), "t.db") }
             let made = try { make_items(p)?; "" } catch { e => e.message.clone() }
             let j = AskJob { base, key: "test-key-1", profile: p, question: "none of the items moved html", ..job(.Read) }
             let home = std.path.join(dir.path(), "home")
-            let vars = try { Option<std.sys.EnvMap>.Some(std.sys.EnvMap.from([("VEIN_HOME", home.clone())])?) } catch { _ => Option<std.sys.EnvMap>.None }
+            let vars = try { Option<std.sys.EnvMap>.Some(std.sys.EnvMap.from([("TABLEHATCH_HOME", home.clone())])?) } catch { _ => Option<std.sys.EnvMap>.None }
             let answer = AskTurn {}
             let change = AskTurn {}
             let left = 0u64
@@ -208,13 +208,13 @@ priv fn after_mistake(p: Profile, pw: str) -> str needs { DbSys, std.sys.Env } {
 
 test "ask: a query that fails doesn't end the conversation" {
     provide { McpTestSys } {
-        let dir = std.r#test.TempDir.with_prefix("vein-after")?
+        let dir = std.r#test.TempDir.with_prefix("tablehatch-after")?
         let home = dir.path().clone()
         let cases: Vec<(Profile, str)> = []
         if mysql_profile() is .Some((p, pw)) { cases.push((p.clone(), pw.clone())) }
         if pg_profile() is .Some((p, pw)) { cases.push((p.clone(), pw.clone())) }
         let bad = try {
-            let vars = std.sys.EnvMap.from([("VEIN_HOME", home.clone())])?
+            let vars = std.sys.EnvMap.from([("TABLEHATCH_HOME", home.clone())])?
             let said = ""
             provide { std.sys.Env.Fixed(move vars) } { for (p, pw) in cases { said.push(after_mistake(p, pw)) } }
             said
@@ -228,7 +228,7 @@ test "ask: curl says so when nobody answers, and carries a long question whole" 
     provide { DbSys, std.sys.Env.Snapshot } {
         let gone = ai_http("http://127.0.0.1:1/models", "k", "", || false)
         assert gone.error.starts_with("Couldn't reach the AI provider. curl: (7)") && !gone.error.contains("000")
-        if std.sys.Env.var("VEIN_TEST_AI") is .Some(base) {
+        if std.sys.Env.var("TABLEHATCH_TEST_AI") is .Some(base) {
             let long = "é\"\\\n\t€ "
             while long.len() < 2_000_000 { long.push(long.clone()) }
             let r = ai_http("$base/echo", "", "{\"messages\":[{\"role\":\"user\",\"content\":${json_str(long)}}]}", || false)

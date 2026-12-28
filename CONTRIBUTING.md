@@ -1,4 +1,4 @@
-# Contributing to Vein
+# Contributing to TableHatch
 
 Bug reports, fixes and ideas are welcome. For anything large, open an issue first so we can agree on the approach.
 
@@ -8,7 +8,7 @@ For a security problem, follow [SECURITY.md](SECURITY.md) instead of opening an 
 
 Say what you did, what you expected and what happened, along with:
 
-- the Vein version and your macOS version
+- the TableHatch version and your macOS version
 - the database and its version
 - the table's `CREATE` statement or the query, if it matters
 
@@ -35,7 +35,7 @@ export DEVELOPER_DIR=/Library/Developer/CommandLineTools
 To keep your own connections out of the way while you work, use another settings folder:
 
 ```bash
-VEIN_HOME=/tmp/vein-dev build/Vein.app/Contents/MacOS/vein
+TABLEHATCH_HOME=/tmp/tablehatch-dev build/TableHatch.app/Contents/MacOS/tablehatch
 ```
 
 ## Test
@@ -44,40 +44,40 @@ VEIN_HOME=/tmp/vein-dev build/Vein.app/Contents/MacOS/vein
 blood test src/*_tests.blood
 ```
 
-SQLite tests always run. The MySQL, MariaDB and PostgreSQL tests need a server, and **pass without checking anything** unless you point them at one. Use a throwaway database, because they create and drop tables named `vein_*`, and a PostgreSQL schema named `vein_x`:
+SQLite tests always run. The MySQL, MariaDB and PostgreSQL tests need a server, and **pass without checking anything** unless you point them at one. Use a throwaway database, because they create and drop tables named `tablehatch_*`, and a PostgreSQL schema named `tablehatch_x`:
 
 ```bash
-export VEIN_TEST_MYSQL="host:port:user:password:database"
+export TABLEHATCH_TEST_MYSQL="host:port:user:password:database"
 ```
 
 ```bash
-export VEIN_TEST_PG="host:port:user:password:database"
+export TABLEHATCH_TEST_PG="host:port:user:password:database"
 ```
 
 If you don't have a server, Docker can run one:
 
 ```bash
-docker run --rm -p 127.0.0.1:33971:3306 -e MYSQL_ROOT_PASSWORD=veintest -e MYSQL_DATABASE=vein mysql:8.4
+docker run --rm -p 127.0.0.1:33971:3306 -e MYSQL_ROOT_PASSWORD=tablehatchtest -e MYSQL_DATABASE=tablehatch mysql:8.4
 ```
 
-The variable for that one is `127.0.0.1:33971:root:veintest:vein`. For PostgreSQL:
+The variable for that one is `127.0.0.1:33971:root:tablehatchtest:tablehatch`. For PostgreSQL:
 
 ```bash
-docker run --rm -p 127.0.0.1:33972:5432 -e POSTGRES_PASSWORD=veintest -e POSTGRES_DB=vein postgres:17
+docker run --rm -p 127.0.0.1:33972:5432 -e POSTGRES_PASSWORD=tablehatchtest -e POSTGRES_DB=tablehatch postgres:17
 ```
 
-Its variable is `127.0.0.1:33972:postgres:veintest:vein`.
+Its variable is `127.0.0.1:33972:postgres:tablehatchtest:tablehatch`.
 
 The tests for encrypted connections and SSH tunnels need more, and are also skipped without it:
 
 | Variable | What it is |
 | --- | --- |
-| `VEIN_TEST_CA` | The CA file that signed the servers' certificates. They must be valid for the host you use, but not for `0.0.0.0` |
-| `VEIN_TEST_MYSQL_TLS`, `VEIN_TEST_PG_TLS` | Servers with TLS on, in the same form as above |
-| `VEIN_TEST_AI` | `http://127.0.0.1:33973`, with `python3 scripts/stand-in-ai.py 33973` running. It plays an AI provider and never leaves your Mac |
-| `VEIN_TEST_SSH` | `host:port:user:keyfile` of an SSH server that allows forwarding |
-| `VEIN_TEST_MYSQL_FAR`, `VEIN_TEST_PG_FAR` | Databases that only that SSH server can reach |
-| `VEIN_SSH_CONFIG` | An SSH config to use instead of your own, which should set `UserKnownHostsFile` |
+| `TABLEHATCH_TEST_CA` | The CA file that signed the servers' certificates. They must be valid for the host you use, but not for `0.0.0.0` |
+| `TABLEHATCH_TEST_MYSQL_TLS`, `TABLEHATCH_TEST_PG_TLS` | Servers with TLS on, in the same form as above |
+| `TABLEHATCH_TEST_AI` | `http://127.0.0.1:33973`, with `python3 scripts/stand-in-ai.py 33973` running. It plays an AI provider and never leaves your Mac |
+| `TABLEHATCH_TEST_SSH` | `host:port:user:keyfile` of an SSH server that allows forwarding |
+| `TABLEHATCH_TEST_MYSQL_FAR`, `TABLEHATCH_TEST_PG_FAR` | Databases that only that SSH server can reach |
+| `TABLEHATCH_SSH_CONFIG` | An SSH config to use instead of your own, which should set `UserKnownHostsFile` |
 
 Tests run at the same time, so give each variable its own database.
 
@@ -86,12 +86,12 @@ Tests run at the same time, so give each variable its own database.
 `--shot` puts the app in a scripted state, and `--headless-render` saves it as an image without opening a window:
 
 ```bash
-VEIN_HOME=/tmp/vein-dev build/Vein.app/Contents/MacOS/vein --shot table --headless-render out.png --frames 3
+TABLEHATCH_HOME=/tmp/tablehatch-dev build/TableHatch.app/Contents/MacOS/tablehatch --shot table --headless-render out.png --frames 3
 ```
 
 It uses the first saved connection in that settings folder, and most states expect tables named `orders` and `customers`. The states are listed in [`src/shots.blood`](src/shots.blood).
 
-A shot really runs its queries. Point `VEIN_HOME` at sample data, never at your own settings.
+A shot really runs its queries. Point `TABLEHATCH_HOME` at sample data, never at your own settings.
 
 ## How the code fits together
 
@@ -112,7 +112,7 @@ Every click, key press and database reply becomes a message. `update` changes th
 | `store` | The settings file and the Keychain |
 | `export` | CSV, JSON, SQL and Markdown |
 | `import`, `load` | Reading CSV files and SQL scripts, and running them |
-| `mcp`, `mcp_server` | MCP messages, and the server behind `vein mcp` |
+| `mcp`, `mcp_server` | MCP messages, and the server behind `tablehatch mcp` |
 | `ask` | The assistant: the provider's API, and the conversation |
 | `propose` | Changes AI clients propose, and the log of what they ran |
 
@@ -136,8 +136,8 @@ For maintainers:
 2. Run `scripts/build.sh`, then zip the app:
 
    ```bash
-   ditto -c -k --keepParent build/Vein.app Vein-X.Y.Z-macos-arm64.zip
+   ditto -c -k --keepParent build/TableHatch.app TableHatch-X.Y.Z-macos-arm64.zip
    ```
 
 3. Create a GitHub release tagged `vX.Y.Z` with the zip attached. Say what's new, how to install it and which limits are known.
-4. In [homebrew-tap](https://github.com/whatthehanan/homebrew-tap), change `version` and `sha256` in `Casks/vein.rb`. `shasum -a 256` on the zip gives the checksum. Until then, Homebrew keeps installing the old version.
+4. In [homebrew-tap](https://github.com/whatthehanan/homebrew-tap), change `version` and `sha256` in `Casks/tablehatch.rb`. `shasum -a 256` on the zip gives the checksum. Until then, Homebrew keeps installing the old version.

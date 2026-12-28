@@ -1,6 +1,6 @@
 /// How every message changes the state. No I/O here: anything outside the state is asked for
 /// through `Fx`, which is what lets tests and `--shot` drive the whole app without a window.
-namespace vein
+namespace tablehatch
 
 /// Turns a purpose into the low bits of a request number, and back.
 pub fn Purpose.tag(p: Purpose, id: u64) -> u64 {
@@ -1135,7 +1135,7 @@ priv fn save_form(mut s: State, go: bool, mut fx: Vec<Fx>) {
 priv fn copy_open(mut s: State) {
     let .Some((c, t)) = s.here() else { return }
     s.overlay = .None
-    if s.copier.stage is .Copying { s.toast("Vein is still copying rows. Wait for that to finish.", .Info); return }
+    if s.copier.stage is .Copying { s.toast("TableHatch is still copying rows. Wait for that to finish.", .Info); return }
     let tab = s.conns[c].tabs[t]
     let g = tab.grids[tab.at]
     let info = tab.info

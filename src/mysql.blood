@@ -1,5 +1,5 @@
 /// MySQL and MariaDB: the client/server protocol with text results.
-namespace vein
+namespace tablehatch
 
 priv const CLIENT_LONG_PASSWORD: u32 = 0x1
 /// Count matched rows, not changed ones, so saving an unchanged value still reports its row.
@@ -162,7 +162,7 @@ pub fn sha2_scramble(password: str, nonce: [u8]) -> Vec<u8> {
 priv fn scramble(plugin: str, password: str, nonce: [u8]) -> Vec<u8> fails { DbError } {
     if plugin == "caching_sha2_password" { return sha2_scramble(password, nonce) }
     if plugin == "mysql_native_password" || plugin.is_empty() { return native_scramble(password, nonce) }
-    fail DbError { message: "The server wants \"$plugin\" authentication, which Vein doesn't support. Use caching_sha2_password or mysql_native_password." }
+    fail DbError { message: "The server wants \"$plugin\" authentication, which TableHatch doesn't support. Use caching_sha2_password or mysql_native_password." }
 }
 
 priv fn mgf1(seed: [u8], n: u64) -> Vec<u8> {
@@ -182,7 +182,7 @@ priv fn mgf1(seed: [u8], n: u64) -> Vec<u8> {
 
 /// RSA-OAEP (SHA-1) encryption of `msg` for the modulus and exponent in a PEM public key.
 pub fn oaep_encrypt(pem: str, msg: [u8], seed: [u8; 20]) -> Vec<u8> fails { DbError } {
-    let bad = "The server sent a public key Vein can't read."
+    let bad = "The server sent a public key TableHatch can't read."
     let b64 = std.bytes.Bytes.new()
     for line in pem.lines() { if !line.starts_with("-----") { b64.push_str(line.trim()) } }
     let der = std.enc.base64_decode_vec(b64.view_of(), .Standard) catch { _ => fail DbError { message: bad.clone() } }

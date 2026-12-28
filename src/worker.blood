@@ -1,6 +1,6 @@
 /// Background threads: one per open connection, plus one for connection tests and cancels, so
 /// neither a slow query nor a dead host ever blocks the window.
-namespace vein
+namespace tablehatch
 
 /// Connections that can be open at once.
 pub const SLOTS: u64 = 8

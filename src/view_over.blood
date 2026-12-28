@@ -1,5 +1,5 @@
 /// Everything that floats above the window: menus, dialogs, the palette, suggestions and toasts.
-namespace vein
+namespace tablehatch
 
 pub fn overlays(s: State, w: f32, h: f32, p: Pal, mut v: ui.View<Msg>) {
     match s.overlay {
@@ -440,7 +440,7 @@ priv fn copy_card(s: State, h: f32, p: Pal, mut v: ui.View<Msg>) {
             }
         }
     }
-    if n > 0 { words(mut v, "hide", "Ticked columns get made-up values. Vein ticks the ones whose name suggests personal data, so check the rest yourself.", 11.5, ui.FACE_REGULAR, p.dim) }
+    if n > 0 { words(mut v, "hide", "Ticked columns get made-up values. TableHatch ticks the ones whose name suggests personal data, so check the rest yourself.", 11.5, ui.FACE_REGULAR, p.dim) }
     for i in 0..min_u64(k.plan.notes.len(), 4) { v.row_at("note", i, ui.Box {}) { mut v => words(mut v, "t", k.plan.notes[i], 11.5, ui.FACE_REGULAR, p.amber) } }
     copy_error(k.error, "Nothing was copied. ", p, mut v)
     buttons(mut v) { mut v =>
@@ -488,7 +488,7 @@ priv fn project_card(s: State, h: f32, p: Pal, mut v: ui.View<Msg>) {
     txt(mut v, "t", if k.busy { "Looking through ${stem(k.path)}…" } else if n == 0 { "No databases found in ${stem(k.path)}" } else if n == 1 { "1 database in ${stem(k.path)}" } else { "$n databases in ${stem(k.path)}" }, 15.0, ui.FACE_SEMIBOLD, p.text)
     line(mut v, "path", if !s.home.is_empty() && k.path.starts_with("${s.home}/") { "~${slice_text(k.path, s.home.len(), k.path.len())}" } else { k.path.clone() }, 11.5, ui.FACE_REGULAR, p.faint)
     if k.busy { ui.kit.spinner(mut v, "spin", 18.0, p.dim) }
-    else if n == 0 { words(mut v, "none", if k.scan.error.is_empty() { "Vein looks in .env files, Docker Compose, Rails and WordPress settings, and for SQLite files. You can still add a connection yourself." } else { k.scan.error }, 12.5, ui.FACE_REGULAR, p.dim) }
+    else if n == 0 { words(mut v, "none", if k.scan.error.is_empty() { "TableHatch looks in .env files, Docker Compose, Rails and WordPress settings, and for SQLite files. You can still add a connection yourself." } else { k.scan.error }, 12.5, ui.FACE_REGULAR, p.dim) }
     else {
         v.scroll("list", ui.Box { h: .Fixed(clamp(n.to_f32() * 64.0, 64.0, clamp(h - 300.0, 128.0, 448.0))), gap: 6.0, pad: ui.Insets { left: 0.0, top: 0.0, right: 10.0, bottom: 0.0 } }) { mut v =>
             let card = v.style(ui.Style { bg: .Some(p.well), radius: 8.0, pad: ui.Insets.xy(12.0, 0.0) })

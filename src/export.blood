@@ -1,5 +1,5 @@
 /// Results as CSV, JSON, SQL inserts and Markdown.
-namespace vein
+namespace tablehatch
 
 @derive(Copy, Eq, Show)
 pub enum Format { Csv, Json, Sql, Markdown }

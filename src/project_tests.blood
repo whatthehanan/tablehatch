@@ -1,5 +1,5 @@
 /// Finding a project's databases: the file formats, and a whole folder.
-namespace vein
+namespace tablehatch
 
 priv fn pairs(text: str) -> str { std.text.join([ "${p.key}=${p.value}" for p in read_env(text) ], "|") }
 priv fn leaves(text: str) -> str { std.text.join([ "${std.text.join(l.path, ".")}=${l.value}" for l in read_yaml(text) ], "|") }
@@ -54,7 +54,7 @@ priv fn put(dir: str, name: str, text: str) needs { DbSys } fails { std.sys.IoEr
 
 test "project: looks through a folder" {
     provide { McpTestSys } {
-        let dir = std.r#test.TempDir.with_prefix("vein-project")?
+        let dir = std.r#test.TempDir.with_prefix("tablehatch-project")?
         let at = dir.path().clone()
         let made = try {
             put(at, ".env", "DATABASE_URL=postgres://postgres:one@db:5432/shop\nDB_CONNECTION=mysql\nDB_HOST=localhost\nDB_DATABASE=legacy\nDB_USERNAME=old\nDB_PASSWORD=two\nAPI_URL=https://x.test\nLOCAL_DB=file:./dev.db")?
@@ -153,7 +153,7 @@ test "project: only settings that say so are production" {
 
 test "project: connects with what it found" {
     provide { McpTestSys } {
-        let dir = std.r#test.TempDir.with_prefix("vein-connect")?
+        let dir = std.r#test.TempDir.with_prefix("tablehatch-connect")?
         let at = dir.path().clone()
         let want = 0u64
         let got = 0u64

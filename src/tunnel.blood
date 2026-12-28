@@ -1,9 +1,9 @@
 /// SSH tunnels, through the Mac's own `ssh`. Your keys, agent, known hosts and ~/.ssh/config all apply.
 /// Each connection has its own `ssh`, which listens on a socket only you can open.
-namespace vein
+namespace tablehatch
 
 priv const TUNNEL_WAIT_NS: u64 = 30_000_000_000
-priv const TUNNEL_GONE: str = "vein-ssh-ended "
+priv const TUNNEL_GONE: str = "tablehatch-ssh-ended "
 
 pub linear struct Tunnel {
     pub id: u64
@@ -12,13 +12,13 @@ pub linear struct Tunnel {
     priv said: std.bytes.Bytes
 }
 
-/// Runs ssh, and stops it once our end of stdin closes. That happens even if Vein crashes.
-/// VEIN_SSH_CONFIG replaces ~/.ssh/config, for tests.
-priv const TUNNEL_SH: str = "d=\"$$1\"; shift; umask 077; mkdir \"$$d\" 2>&1 || { echo \"vein-ssh-ended 1\"; exit 1; }; exec 3<&0; /usr/bin/ssh $${VEIN_SSH_CONFIG:+-F \"$$VEIN_SSH_CONFIG\"} \"$$@\" </dev/null 2>&1 3<&- & p=$$!; ( read x <&3; kill $$p; rm -f \"$$d/s\"; rmdir \"$$d\" ) >/dev/null 2>&1 & w=$$!; wait $$p; c=$$?; kill $$w; rm -f \"$$d/s\"; rmdir \"$$d\"; echo \"vein-ssh-ended $$c\""
+/// Runs ssh, and stops it once our end of stdin closes. That happens even if TableHatch crashes.
+/// TABLEHATCH_SSH_CONFIG replaces ~/.ssh/config, for tests.
+priv const TUNNEL_SH: str = "d=\"$$1\"; shift; umask 077; mkdir \"$$d\" 2>&1 || { echo \"tablehatch-ssh-ended 1\"; exit 1; }; exec 3<&0; /usr/bin/ssh $${TABLEHATCH_SSH_CONFIG:+-F \"$$TABLEHATCH_SSH_CONFIG\"} \"$$@\" </dev/null 2>&1 3<&- & p=$$!; ( read x <&3; kill $$p; rm -f \"$$d/s\"; rmdir \"$$d\" ) >/dev/null 2>&1 & w=$$!; wait $$p; c=$$?; kill $$w; rm -f \"$$d/s\"; rmdir \"$$d\"; echo \"tablehatch-ssh-ended $$c\""
 
 /// The folder that holds one tunnel's socket. It must not exist yet, and only its owner can look inside.
 /// A socket's path has to stay under 104 bytes, which rules out longer places.
-priv fn tunnel_dir(id: u64) -> str { "/tmp/vein-$id" }
+priv fn tunnel_dir(id: u64) -> str { "/tmp/tablehatch-$id" }
 
 /// What's wrong with the SSH settings, or "".
 pub fn ssh_problem(p: Profile) -> str {
@@ -56,7 +56,7 @@ pub fn ssh_why(said: str) -> str {
     let text = std.text.join(lines, "\n")
     let tip = if text.contains("IDENTIFICATION HAS CHANGED") { "The SSH server's key isn't the one your Mac remembers. Find out why before you connect." }
         else if text.contains("Host key verification failed") { "Your Mac doesn't know this SSH server yet. Connect to it once with ssh in Terminal, check its key, then try again." }
-        else if text.contains("Permission denied") { "Vein can't type an SSH password or a key's passphrase. Use a key, and add it with ssh-add if it has a passphrase." }
+        else if text.contains("Permission denied") { "TableHatch can't type an SSH password or a key's passphrase. Use a key, and add it with ssh-add if it has a passphrase." }
         else { "" }
     let head = if text.is_empty() { "The SSH tunnel didn't open." } else { "The SSH tunnel didn't open: $text" }
     if tip.is_empty() { head } else { "$head\n$tip" }
@@ -71,7 +71,7 @@ pub fn tunnel_open(p: Profile) -> Tunnel needs { DbSys } fails { DbError } {
     for i in 0..8u64 { id = (id << 8) | fresh[i].to_u64() }
     let dir = tunnel_dir(id)
     let cmd = std.sys.command("/bin/sh")
-    for a in ["-c", TUNNEL_SH, "vein-ssh", dir.clone()] { std.sys.arg(mut cmd, a) }
+    for a in ["-c", TUNNEL_SH, "tablehatch-ssh", dir.clone()] { std.sys.arg(mut cmd, a) }
     for a in ssh_args(p, "$dir/s") { std.sys.arg(mut cmd, a) }
     let child = std.sys.spawn_stdin(cmd) catch { e => fail DbError { message: "Couldn't start ssh: $e" } }
     let t = Tunnel { id, child: move child, said: std.bytes.Bytes.new() }

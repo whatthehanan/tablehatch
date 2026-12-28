@@ -1,6 +1,6 @@
 /// Where the rows of a query come from. Rows of one table, shown with their key, can be edited in
-/// place. Whatever Vein isn't sure of stays read-only, since a wrong guess would change the wrong row.
-namespace vein
+/// place. Whatever TableHatch isn't sure of stays read-only, since a wrong guess would change the wrong row.
+namespace tablehatch
 
 /// One thing in a SELECT list.
 pub enum Pick { Star, Col(str), Other }
@@ -22,7 +22,7 @@ pub struct Origin {
 
 priv const NOT_ONE: str = "Only rows from one table can be edited here."
 priv const NOT_ROWS: str = "Each row here stands for several, so it can't be edited."
-priv const NOT_SURE: str = "Vein can't tell which rows these are, so they can't be edited."
+priv const NOT_SURE: str = "TableHatch can't tell which rows these are, so they can't be edited."
 
 /// Names that are values of their own unless they are quoted.
 priv const VALUES: str = " user current_user session_user system_user current_role current_catalog current_schema current_date current_time current_timestamp localtime localtimestamp utc_date utc_time utc_timestamp null true false default rowid oid "

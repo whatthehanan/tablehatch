@@ -1,6 +1,6 @@
 /// Scripted states for `--shot NAME`, used to look at every screen without clicking through it.
 /// The connections come from the settings file, in order.
-namespace vein
+namespace tablehatch
 
 /// Runs one named step list against the state so far.
 pub fn scenario(name: str) -> Vec<str> {

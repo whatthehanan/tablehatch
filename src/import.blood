@@ -1,5 +1,5 @@
 /// Reading CSV and SQL files. Pure, no I/O. Positions are byte offsets into the whole file.
-namespace vein
+namespace tablehatch
 
 /// Rows and bytes that go into one INSERT.
 pub const BATCH_ROWS: u64 = 500
@@ -278,7 +278,7 @@ pub fn plan_script(b: [u8], from: u64, engine: Engine) -> ScriptPlan {
         if p.kind is .Command {
             // pg_dump wraps its output in these two.
             if starts(b, p.from, "\\restrict") || starts(b, p.from, "\\unrestrict") { continue }
-            if out.problem.is_empty() { out.problem = "Line ${line_at(b, 0, p.from) + 1} is a command for psql, which Vein can't run: ${std.text.from_utf8_lossy(b[p.from..std.num.min(p.to, p.from + 60)])}" }
+            if out.problem.is_empty() { out.problem = "Line ${line_at(b, 0, p.from) + 1} is a command for psql, which TableHatch can't run: ${std.text.from_utf8_lossy(b[p.from..std.num.min(p.to, p.from + 60)])}" }
             continue
         }
         out.statements += 1
@@ -289,7 +289,7 @@ pub fn plan_script(b: [u8], from: u64, engine: Engine) -> ScriptPlan {
         let next = if words.len() > 1 { words[1].clone() } else { "" }
         if w == "copy" && out.problem.is_empty() {
             let low = std.text.ascii_lower_str(std.text.from_utf8_lossy(b[p.from..p.to]))
-            if low.contains("stdin") || low.contains("stdout") { out.problem = "Line ${line_at(b, 0, p.from) + 1} has a kind of COPY that Vein can't read. Make the dump with pg_dump's --inserts option." }
+            if low.contains("stdin") || low.contains("stdout") { out.problem = "Line ${line_at(b, 0, p.from) + 1} has a kind of COPY that TableHatch can't read. Make the dump with pg_dump's --inserts option." }
         }
         if w == "drop" || w == "truncate" || (w == "alter" && words.contains("drop")) { out.drops += 1 }
         if (w == "begin" || w == "start" || w == "commit" || w == "end" || w == "rollback" || w == "savepoint" || w == "release" || w == "vacuum" || w == "pragma" || w == "attach" || w == "detach")

@@ -1,44 +1,44 @@
-# Using Vein from an AI client
+# Using TableHatch from an AI client
 
-Vein is an [MCP](https://modelcontextprotocol.io) server. Claude and other AI clients can use it to explore the databases you saved in Vein and answer questions about them. Where you allow it, they can also propose a change, which you review and commit in Vein. The client starts Vein in the background when it needs it, so the window doesn't have to be open.
+TableHatch is an [MCP](https://modelcontextprotocol.io) server. Claude and other AI clients can use it to explore the databases you saved in TableHatch and answer questions about them. Where you allow it, they can also propose a change, which you review and commit in TableHatch. The client starts TableHatch in the background when it needs it, so the window doesn't have to be open.
 
 ## Before you start
 
-1. [Install Vein](../README.md#install) in `/Applications`. If you keep it elsewhere, change the path in the steps below. It must be a full path.
-2. Open Vein and save at least one connection, with its password.
+1. [Install TableHatch](../README.md#install) in `/Applications`. If you keep it elsewhere, change the path in the steps below. It must be a full path.
+2. Open TableHatch and save at least one connection, with its password.
 3. Choose what clients may do with each connection, under **AI access** in Edit connection: **No access**, **Read**, or **Propose**, which includes reading. Connections start at **Read**.
 
 ## Add it to a client
 
-The Claude Code steps have been tried. The Claude Desktop and Cursor steps haven't been yet, so please [open an issue](https://github.com/whatthehanan/vein/issues) if one is wrong.
+The Claude Code steps have been tried. The Claude Desktop and Cursor steps haven't been yet, so please [open an issue](https://github.com/whatthehanan/tablehatch/issues) if one is wrong.
 
 ### Claude Code
 
 ```bash
-claude mcp add --scope user vein -- /Applications/Vein.app/Contents/MacOS/vein mcp
+claude mcp add --scope user tablehatch -- /Applications/TableHatch.app/Contents/MacOS/tablehatch mcp
 ```
 
 `--scope user` makes it available in all your projects. Check that it connects:
 
 ```bash
-claude mcp get vein
+claude mcp get tablehatch
 ```
 
 Sessions that were already open need a restart. To remove it again:
 
 ```bash
-claude mcp remove vein -s user
+claude mcp remove tablehatch -s user
 ```
 
 ### Claude Desktop
 
-Open Settings, then Developer, then Edit Config. This opens `~/Library/Application Support/Claude/claude_desktop_config.json`. Add `vein` to `mcpServers`, next to any servers already there:
+Open Settings, then Developer, then Edit Config. This opens `~/Library/Application Support/Claude/claude_desktop_config.json`. Add `tablehatch` to `mcpServers`, next to any servers already there:
 
 ```json
 {
   "mcpServers": {
-    "vein": {
-      "command": "/Applications/Vein.app/Contents/MacOS/vein",
+    "tablehatch": {
+      "command": "/Applications/TableHatch.app/Contents/MacOS/tablehatch",
       "args": ["mcp"]
     }
   }
@@ -56,12 +56,12 @@ Put the same JSON in `~/.cursor/mcp.json`, or in `.cursor/mcp.json` inside one p
 Any client that can run a local (stdio) MCP server works. Give it this command:
 
 ```
-/Applications/Vein.app/Contents/MacOS/vein mcp
+/Applications/TableHatch.app/Contents/MacOS/tablehatch mcp
 ```
 
 ## Try it
 
-- "Which databases do I have in Vein?"
+- "Which databases do I have in TableHatch?"
 - "What tables are in my shop database, and how are they related?"
 - "Which ten customers spent the most last month?"
 - "Customers 1 and 2 moved to Oslo. Propose that change." (needs **Propose**)
@@ -84,10 +84,10 @@ Any client that can run a local (stdio) MCP server works. Give it this command:
 A dot on the sparkles button at the bottom left means a change is waiting. The window must be open for you to see it, but not for the client to propose it.
 
 1. Click the button, then **Review**. The statement opens in a tab, with the client's reason above it. Nothing has run yet, and you can edit it.
-2. Press **Rehearse**. Vein runs it in a transaction and shows each row before and after.
+2. Press **Rehearse**. TableHatch runs it in a transaction and shows each row before and after.
 3. Press **Commit** to keep it, or **Discard** to undo the rehearsal. **Decline** turns the proposal down.
 
-The same button shows the latest queries that clients ran. Vein keeps them in `ai-log.jsonl`, next to its settings in `~/Library/Application Support/Vein`. The log holds the SQL, not the results. If Vein can't write the log, it doesn't run the query.
+The same button shows the latest queries that clients ran. TableHatch keeps them in `ai-log.jsonl`, next to its settings in `~/Library/Application Support/TableHatch`. The log holds the SQL, not the results. If TableHatch can't write the log, it doesn't run the query.
 
 ## What a client can and can't do
 
@@ -96,7 +96,7 @@ The same button shows the latest queries that clients ran. Vein keeps them in `a
 - **It sees the connections you let it see.** One set to **No access** isn't listed and can't be used. What a query returns goes to the AI client.
 - **It can propose only where you allow it**, and never on a connection marked **Read-only**. At most 20 proposals can wait for each connection.
 - **It never gets your passwords** or database user names from `list_connections`. Passwords stay in the macOS Keychain.
-- **It leaves Vein's settings alone.** Its queries appear under **AI proposals and activity**, not in Vein's history.
+- **It leaves TableHatch's settings alone.** Its queries appear under **AI proposals and activity**, not in TableHatch's history.
 
 ## Limits
 
@@ -107,12 +107,12 @@ The same button shows the latest queries that clients ran. Vein keeps them in `a
 
 ## If something goes wrong
 
-- **A window opens, or the client can't connect.** The installed Vein is older than 0.2.0, the first version with MCP support. Install the [latest release](https://github.com/whatthehanan/vein/releases/latest).
+- **A window opens, or the client can't connect.** The installed TableHatch is older than 0.2.0, the first version with MCP support. Install the [latest release](https://github.com/whatthehanan/tablehatch/releases/latest).
 - **macOS asks about the Keychain.** Choose Always Allow. It may ask again after an update or a rebuild, because the app isn't signed with a developer certificate.
-- **"Vein found no password for this connection."** Open the connection in Vein and save its password.
-- **"The SSH tunnel didn't open."** The server runs `ssh` the way Vein does. If the key has a passphrase, add it with `ssh-add` first.
+- **"TableHatch found no password for this connection."** Open the connection in TableHatch and save its password.
+- **"The SSH tunnel didn't open."** The server runs `ssh` the way TableHatch does. If the key has a passphrase, add it with `ssh-add` first.
 - **"No database selected."** Pass `schema`, or set a database on the connection.
 
 ## Protocol
 
-Vein supports MCP 2026-07-28, and the older 2025-11-25, 2025-06-18 and 2024-11-05. The messages are in [`src/mcp.blood`](../src/mcp.blood) and the server is in [`src/mcp_server.blood`](../src/mcp_server.blood).
+TableHatch supports MCP 2026-07-28, and the older 2025-11-25, 2025-06-18 and 2024-11-05. The messages are in [`src/mcp.blood`](../src/mcp.blood) and the server is in [`src/mcp_server.blood`](../src/mcp_server.blood).

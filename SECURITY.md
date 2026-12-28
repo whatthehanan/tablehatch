@@ -2,13 +2,13 @@
 
 ## Report a vulnerability
 
-Please don't open a public issue. Use [Report a vulnerability](https://github.com/whatthehanan/vein/security/advisories/new) on GitHub, which only the maintainer can see. Include the version, the steps to reproduce it, and what an attacker could do. Leave out real passwords and data.
+Please don't open a public issue. Use [Report a vulnerability](https://github.com/whatthehanan/tablehatch/security/advisories/new) on GitHub, which only the maintainer can see. Include the version, the steps to reproduce it, and what an attacker could do. Leave out real passwords and data.
 
 Fixes go into the next release. Older versions aren't patched.
 
-## What to expect from Vein
+## What to expect from TableHatch
 
-- **Passwords** are stored in the macOS Keychain, not in Vein's settings file.
+- **Passwords** are stored in the macOS Keychain, not in TableHatch's settings file.
 - **The settings file is plain text.** It holds your connections, saved queries and last 500 queries, including any secret typed into one.
 - **Connections are not encrypted by default.** Without Require TLS or an SSH tunnel, anyone on the network path can read or change the traffic.
 - **Require TLS** always checks the server's certificate and host name, and never falls back to an unencrypted connection. The TLS code comes from Blood and has not been audited.
@@ -17,15 +17,15 @@ Fixes go into the next release. Older versions aren't patched.
 
 ## Project folders
 
-Opening a project reads its settings files as text. Nothing in them is run, and Vein connects to nothing until you press Open, Test or Connect. A project you got from someone else can name any server, so check the address first. A password found there stays in memory unless you choose to keep it in your Keychain.
+Opening a project reads its settings files as text. Nothing in them is run, and TableHatch connects to nothing until you press Open, Test or Connect. A project you got from someone else can name any server, so check the address first. A password found there stays in memory unless you choose to keep it in your Keychain.
 
 ## Copying rows
 
-Hiding personal data in a copy goes by column names, so it misses personal data in columns with other names, in free text and in JSON. Columns that link rows together are copied as they are, and Vein says so when their name suggests personal data. Look over the ticked columns before you copy.
+Hiding personal data in a copy goes by column names, so it misses personal data in columns with other names, in free text and in JSON. Columns that link rows together are copied as they are, and TableHatch says so when their name suggests personal data. Look over the ticked columns before you copy.
 
 ## The assistant
 
-Your question, table structure and the rows the model reads go to the provider you chose, over HTTPS unless it runs on your Mac. The model has the same limits as an MCP client: it reads through the same checks, and a change waits for you. Its key is in the Keychain, one per provider, and is only sent to that provider. Vein calls the Mac's `/usr/bin/curl` and passes it the key through a pipe, so it doesn't show in the list of processes.
+Your question, table structure and the rows the model reads go to the provider you chose, over HTTPS unless it runs on your Mac. The model has the same limits as an MCP client: it reads through the same checks, and a change waits for you. Its key is in the Keychain, one per provider, and is only sent to that provider. TableHatch calls the Mac's `/usr/bin/curl` and passes it the key through a pipe, so it doesn't show in the list of processes.
 
 ## The MCP server
 
@@ -39,4 +39,4 @@ These are known limits:
 - The log of AI queries is a plain file that your user can read and change.
 - Query results go to the AI client, and from there to whoever runs its model.
 
-[Using Vein from an AI client](docs/mcp.md#what-a-client-can-and-cant-do) has the details.
+[Using TableHatch from an AI client](docs/mcp.md#what-a-client-can-and-cant-do) has the details.

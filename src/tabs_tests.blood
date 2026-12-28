@@ -1,5 +1,5 @@
 /// Query tabs come back after quitting, disconnecting or a failed connection.
-namespace vein
+namespace tablehatch
 
 priv fn does(mut s: State, move m: Msg) -> Vec<Fx> {
     let fx: Vec<Fx> = []
@@ -102,7 +102,7 @@ test "typing, naming and closing are noticed" {
 }
 
 test "kept tabs survive the disk, and a damaged file is set aside" {
-    provide { std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("VEIN_HOME", "/v")])?) } {
+    provide { std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("TABLEHATCH_HOME", "/v")])?) } {
         let s = two_queries()
         s.keep_tabs()
         assert store_tabs(s.kept) == ""

@@ -1,4 +1,4 @@
-namespace vein
+namespace tablehatch
 
 priv fn sample() -> ResultSet {
     ResultSet {
@@ -32,12 +32,40 @@ test "saved state survives a round trip and history stays unique" {
 }
 
 test "a damaged settings file is set aside, not lost" {
-    provide { std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("VEIN_HOME", "/v")])?) } {
+    provide { std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("TABLEHATCH_HOME", "/v")])?) } {
         std.sys.Fs.make_dir_all(data_dir())?
-        let path = std.path.join(data_dir(), "vein.json")
+        let path = std.path.join(data_dir(), "tablehatch.json")
         std.sys.write_text(path, "{oops")?
         let (_, note) = load_saved()
         assert note.contains("damaged")
         assert std.sys.Fs.read_text("$path.damaged")? == "{oops"
+    }
+}
+
+test "settings and open queries from before the rename are picked up, and left where they are" {
+    provide { std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/h")])?) } {
+        let old = "/h/Library/Application Support/Vein"
+        std.sys.Fs.make_dir_all(old)?
+        std.sys.write_text("$old/vein.json", std.json.encode(Saved { profiles: [Profile { id: "x", name: "mine" }] }))?
+        std.sys.write_text("$old/tabs.json", std.json.encode<Vec<KeptTabs>>([KeptTabs { profile: "x", tabs: [KeptTab { sql: "select 1" }] }]))?
+        let before = std.sys.Fs.read_text("$old/vein.json")?
+        let (s, note) = load_saved()
+        let (tabs, lost) = load_tabs()
+        assert note == "" && lost == "" && s.profiles[0].name == "mine" && tabs[0].tabs[0].sql == "select 1"
+        s.profiles[0].name = "new"
+        assert store_saved(s) == "" && store_tabs([]) == ""
+        let (again, _) = load_saved()
+        let (none, _) = load_tabs()
+        assert again.profiles[0].name == "new" && none.len() == 0
+        assert std.sys.Fs.read_text("$old/vein.json")? == before
+    }
+}
+
+test "a password from before the rename still works until it is replaced or removed" {
+    provide { ui.desktop.CredentialHost.Memory } {
+        ui.desktop.CredentialHost.set("Vein", "a", "old")?
+        assert password_get("a") == .Some("old") && password_get("b") == .None
+        assert password_set("a", "new") && password_get("a") == .Some("new")
+        assert password_set("a", "") && password_get("a") == .None
     }
 }

@@ -1,6 +1,6 @@
 /// The data grid's model: a page of rows plus the edits staged on top of it, the selection, and
 /// the SQL those edits turn into. Nothing touches the database until the edits are committed.
-namespace vein
+namespace tablehatch
 
 pub const ROW_H: f32 = 26.0
 pub const HEAD_H: f32 = 30.0

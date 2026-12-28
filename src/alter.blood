@@ -1,5 +1,5 @@
 /// Changing a table's columns and indexes: the staged changes, and the SQL that makes them. No I/O.
-namespace vein
+namespace tablehatch
 
 /// A column as it should become. `was` is its name in the database, or "" for a new one.
 @derive(Eq)
@@ -234,7 +234,7 @@ priv fn rebuild(info: TableInfo, base: Shape, s: Shape) -> Vec<str> {
     let parts = split(info.ddl, e)
     if parts.len() == 0 { return [] }
     let create = slice_text(info.ddl, parts[0].from, parts[0].to)
-    let temp = quote_ident("vein_new_${info.name}", e)
+    let temp = quote_ident("tablehatch_new_${info.name}", e)
     let table = quote_ident(info.name, e)
     let body = ""
     let open = create.find("(") ?? 0
@@ -253,8 +253,8 @@ priv fn rebuild(info: TableInfo, base: Shape, s: Shape) -> Vec<str> {
     let names = std.text.join([quote_ident(c.name, e) for c in info.columns if !is_filled_in(c)], ", ")
     let out: Vec<str> = ["CREATE TABLE $temp $body", "INSERT INTO $temp ($names) SELECT $names FROM $table"]
     if std.text.ascii_lower_str(create).contains("autoincrement") {
-        out.push("DELETE FROM sqlite_sequence WHERE name = ${quote_text("vein_new_${info.name}", e)}")
-        out.push("INSERT INTO sqlite_sequence (name, seq) SELECT ${quote_text("vein_new_${info.name}", e)}, seq FROM sqlite_sequence WHERE name = ${quote_text(info.name, e)}")
+        out.push("DELETE FROM sqlite_sequence WHERE name = ${quote_text("tablehatch_new_${info.name}", e)}")
+        out.push("INSERT INTO sqlite_sequence (name, seq) SELECT ${quote_text("tablehatch_new_${info.name}", e)}, seq FROM sqlite_sequence WHERE name = ${quote_text(info.name, e)}")
     }
     // With this on, renaming leaves views, triggers and references to the table alone.
     out.push("PRAGMA legacy_alter_table = ON")

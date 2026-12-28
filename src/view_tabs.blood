@@ -1,5 +1,5 @@
 /// The two kinds of tab: a table and a query.
-namespace vein
+namespace tablehatch
 
 pub fn tab_view(s: State, c: u64, t: u64, w: f32, h: f32, p: Pal, mut v: ui.View<Msg>) {
     if s.conns[c].tabs[t].kind is .Table { table_tab(s, c, t, w, h, p, mut v) } else { query_tab(s, c, t, w, h, p, mut v) }

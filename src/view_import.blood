@@ -1,5 +1,5 @@
 /// The dialog for importing CSV files and running SQL files.
-namespace vein
+namespace tablehatch
 
 pub fn import_sheet(s: State, w: f32, h: f32, p: Pal, mut v: ui.View<Msg>) {
     let m = s.importer

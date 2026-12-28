@@ -1,6 +1,6 @@
 /// Rehearsing a change: an UPDATE or DELETE runs in a transaction that stays open, so its rows can be
 /// looked at before and after, and then kept or rolled back.
-namespace vein
+namespace tablehatch
 
 /// Rows a rehearsal lists. The statement itself isn't limited.
 pub const REHEARSE_ROWS: u64 = 1000
@@ -91,7 +91,7 @@ priv fn known_name(t: Part, engine: Engine) -> str {
 }
 
 priv const MANY: str = "it involves more than one table"
-priv const ODD: str = "it's written in a way Vein doesn't follow"
+priv const ODD: str = "it's written in a way TableHatch doesn't follow"
 
 /// Reads an UPDATE or DELETE of one table. Anything it isn't sure of makes the change vague, because
 /// listing the wrong rows would be worse than listing none.
@@ -207,7 +207,7 @@ priv fn reaches(mut s: Session, c: Change, schema: str) -> str needs { DbSys } {
 pub fn rehearse_open(p: Profile, password: str) -> Session needs { DbSys } fails { DbError } {
     let s = session_open(p, password, false)?
     // Don't queue for long behind whoever has the rows. The server also gives up on its own a little
-    // after Vein would, in case this Mac is asleep by then.
+    // after TableHatch would, in case this Mac is asleep by then.
     let r = s.run(if p.engine is .Mysql { "SET SESSION lock_wait_timeout = 5, innodb_lock_wait_timeout = 5, wait_timeout = 660" } else { "SET lock_timeout = '5s'; SET idle_in_transaction_session_timeout = '11min'" }, 1)
     if r.is_err() { let why = r.error.clone(); session_close(move s); fail DbError { message: why } }
     s
@@ -273,7 +273,7 @@ priv fn rehearse_in(mut s: Session, schema: str, c: Change, mut r: Rehearsal) ne
         let keys = [k.name.clone() for k in info.columns if k.pk]
         for k in keys { for x in c.sets { if std.text.ascii_lower_str(k) == std.text.ascii_lower_str(x) { why = "it changes the primary key" } } }
         for k in info.columns { if k.pk && kind_of(k.ty) is .Blob { why = "the primary key is binary" } }
-        if info.columns.len() == 0 { why = "Vein couldn't find ${c.table} in $own" }
+        if info.columns.len() == 0 { why = "TableHatch couldn't find ${c.table} in $own" }
         if why.is_empty() && keys.len() == 0 && !c.deletes { why = "${c.table} has no primary key" }
         if why.is_empty() {
             // Locked right away, so what is read here is what the statement then changes.
@@ -284,7 +284,7 @@ priv fn rehearse_in(mut s: Session, schema: str, c: Change, mut r: Rehearsal) ne
             if r.before.is_err() {
                 // A wait for a lock or a press of Stop ends it. Anything else only means there is no list.
                 if plainly(r.before.error) != r.before.error || was_stopped(r.before.error) { fail DbError { message: r.before.error.clone() } }
-                why = "Vein couldn't read them first"
+                why = "TableHatch couldn't read them first"
                 let _ = s.run("ROLLBACK", 1)
                 let again = begin(mut s)
                 if !again.is_empty() { r.open = false; fail DbError { message: again } }
@@ -304,7 +304,7 @@ priv fn rehearse_in(mut s: Session, schema: str, c: Change, mut r: Rehearsal) ne
     }
     // A rule checked only at the end would otherwise refuse the commit.
     if e is .Postgres { let _ = must(mut s, "SET CONSTRAINTS ALL IMMEDIATE")? }
-    if why.is_empty() && total != r.affected { why = "the rows Vein found first aren't the ones that changed" }
+    if why.is_empty() && total != r.affected { why = "the rows TableHatch found first aren't the ones that changed" }
     if why.is_empty() {
         r.before.truncated = r.before.rows.len() > REHEARSE_ROWS
         while r.before.rows.len() > REHEARSE_ROWS { let _ = r.before.rows.pop() ?? [] }

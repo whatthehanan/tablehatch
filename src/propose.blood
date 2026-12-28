@@ -1,7 +1,7 @@
-/// Changes an AI client proposes, and a log of what clients ran. `vein mcp` and the window are
+/// Changes an AI client proposes, and a log of what clients ran. `tablehatch mcp` and the window are
 /// separate programs, so they meet in files: the server adds a proposal, and the window answers it.
 /// A proposal is only text. Nothing here touches a database.
-namespace vein
+namespace tablehatch
 
 pub const PROPOSALS_MAX: u64 = 20
 priv const PROPOSAL_SQL_MAX: u64 = 100_000
@@ -40,8 +40,8 @@ pub struct AiCall {
 
 /// Why `sql` can't be proposed for this connection, or "". The server and the window both ask.
 pub fn proposal_problem(p: Profile, sql: str) -> str {
-    if !(p.ai is .Propose) { return "${p.name} doesn't take proposals. The person can allow them in Vein, under Edit connection." }
-    if p.read_only { return "${p.name} is read-only in Vein, so nothing can be changed there." }
+    if !(p.ai is .Propose) { return "${p.name} doesn't take proposals. The person can allow them in TableHatch, under Edit connection." }
+    if p.read_only { return "${p.name} is read-only in TableHatch, so nothing can be changed there." }
     let s = bare_statement(sql)
     if s.len() > PROPOSAL_SQL_MAX { return "The statement is too long." }
     if s.contains(";") { return "Propose one statement at a time. A `;` isn't allowed inside text either: use char(59), or chr(59) in PostgreSQL." }
@@ -129,7 +129,7 @@ pub fn load_ai_log() -> Vec<AiCall> needs { std.sys.Env, std.sys.Fs } {
 /// What a client hears about its proposal.
 pub fn proposal_status(q: Proposal) -> str {
     match q.answer {
-        .Waiting => "{\"proposal_id\":${json_str(q.id)},\"status\":\"waiting\",\"message\":\"Nothing has changed yet. The person has to review it in the Vein app. Tell them it is there, and don't wait for it in a loop.\"}"
+        .Waiting => "{\"proposal_id\":${json_str(q.id)},\"status\":\"waiting\",\"message\":\"Nothing has changed yet. The person has to review it in the TableHatch app. Tell them it is there, and don't wait for it in a loop.\"}"
         .Committed => "{\"proposal_id\":${json_str(q.id)},\"status\":\"committed\",\"rows\":${q.rows},\"sql\":${json_str(q.ran)}}"
         .Discarded => "{\"proposal_id\":${json_str(q.id)},\"status\":\"discarded\",\"message\":\"The person decided against it. Nothing was changed.\"}"
     }

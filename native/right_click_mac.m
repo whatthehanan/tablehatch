@@ -11,7 +11,7 @@ extern float blood_ui_ui_scale(uint64_t host);
 enum { EV_DOWN = 4, EV_UP = 5, BUTTON_RIGHT = 1 << 16 };
 
 // Blood's own content view, UiMetalView.
-@protocol VeinBloodView
+@protocol TableHatchBloodView
 @property (nonatomic, assign) uint64_t shellHandle;
 @end
 
@@ -29,7 +29,7 @@ static uint64_t mods_of(NSEvent *e) {
 }
 
 /// Starts delivering right clicks. Calling it again does nothing.
-void vein_watch_right_clicks(void) {
+void tablehatch_watch_right_clicks(void) {
     static id monitor = nil;
     // A release goes to the view that took the press, wherever the pointer is by then.
     static __weak NSView *pressed = nil;
@@ -40,7 +40,7 @@ void vein_watch_right_clicks(void) {
         NSView *view = down ? blood_view_at(e) : pressed;
         pressed = down ? view : nil;
         if (!view) return e;
-        uint64_t host = ((id<VeinBloodView>)view).shellHandle;
+        uint64_t host = ((id<TableHatchBloodView>)view).shellHandle;
         double scale = blood_ui_ui_scale(host);
         NSPoint at = [view convertPoint:e.locationInWindow fromView:nil];
         // Positions travel in sixteenths of a point.

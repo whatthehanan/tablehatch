@@ -1,4 +1,4 @@
-namespace vein
+namespace tablehatch
 
 priv fn shop() -> Catalog {
     Catalog {

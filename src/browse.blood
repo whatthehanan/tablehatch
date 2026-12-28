@@ -1,5 +1,5 @@
 /// Turns a table tab's filters, sorting and page into SQL.
-namespace vein
+namespace tablehatch
 
 /// Counting stops here, so opening a huge table stays quick.
 pub const COUNT_MAX: u64 = 1000000

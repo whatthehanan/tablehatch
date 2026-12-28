@@ -1,5 +1,5 @@
 /// Copying rows between two databases of the same kind, on every engine there is a server for.
-namespace vein
+namespace tablehatch
 
 priv fn build(p: Profile, pw: str, sqls: Vec<str>) needs { DbSys } fails { DbError } {
     let s = session_open(p, pw, true)?
@@ -130,16 +130,16 @@ priv fn copies(p: Profile, pw: str, to: Profile, replies: std.sync.Channel<Reply
 
 /// Runs `copy_case` with two databases on a server, and removes them.
 priv fn on_server(p: Profile, pw: str) -> str needs { DbSys, std.tasks.Tasks } {
-    let a = Profile { id: "a", name: "Staging", database: "vein_copy_a", ..p.clone() }
-    let b = Profile { id: "b", name: "Local", database: "vein_copy_b", ..p.clone() }
-    let drop: Vec<str> = ["drop database if exists vein_copy_a", "drop database if exists vein_copy_b"]
+    let a = Profile { id: "a", name: "Staging", database: "tablehatch_copy_a", ..p.clone() }
+    let b = Profile { id: "b", name: "Local", database: "tablehatch_copy_b", ..p.clone() }
+    let drop: Vec<str> = ["drop database if exists tablehatch_copy_a", "drop database if exists tablehatch_copy_b"]
     let said = try {
         build(p, pw, drop)?
-        build(p, pw, ["create database vein_copy_a", "create database vein_copy_b"])?
+        build(p, pw, ["create database tablehatch_copy_a", "create database tablehatch_copy_b"])?
         let first = copy_case(a, b, pw)
         expect(first == "", first)?
         build(p, pw, drop)?
-        build(p, pw, ["create database vein_copy_a", "create database vein_copy_b"])?
+        build(p, pw, ["create database tablehatch_copy_a", "create database tablehatch_copy_b"])?
         circle_case(a, b, pw)?
         build(a, pw, copy_shop(p.engine))?
         build(a, pw, copy_goods(p.engine))?
@@ -152,7 +152,7 @@ priv fn on_server(p: Profile, pw: str) -> str needs { DbSys, std.tasks.Tasks } {
 
 test "copy: a row takes what it depends on along" {
     provide { FlowSys, std.tasks.Tasks = std.tasks.PoolTasks } {
-        let dir = std.r#test.TempDir.with_prefix("vein-copy")?
+        let dir = std.r#test.TempDir.with_prefix("tablehatch-copy")?
         let at = dir.path().clone()
         let lite = copy_case(Profile { id: "a", name: "Staging", path: std.path.join(at, "a.db") }, Profile { id: "b", name: "Local", path: std.path.join(at, "b.db") }, "")
         dir.close()?
@@ -164,7 +164,7 @@ test "copy: a row takes what it depends on along" {
 
 test "copy: rows that refer to each other" {
     provide { McpTestSys } {
-        let dir = std.r#test.TempDir.with_prefix("vein-circle")?
+        let dir = std.r#test.TempDir.with_prefix("tablehatch-circle")?
         let at = dir.path().clone()
         let a = Profile { id: "a", name: "A", path: std.path.join(at, "a.db") }
         let b = Profile { id: "b", name: "B", path: std.path.join(at, "b.db") }

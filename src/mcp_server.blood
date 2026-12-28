@@ -1,7 +1,7 @@
-/// `vein mcp`: the MCP server a client such as Claude starts and talks to over stdin and stdout.
+/// `tablehatch mcp`: the MCP server a client such as Claude starts and talks to over stdin and stdout.
 /// No window. It reads the saved connections and never writes them, so it can run beside the app.
 /// Each call opens its own read-only connection, so nothing carries over between calls.
-namespace vein
+namespace tablehatch
 
 bundle McpSys = { DbSys, std.sys.Env, std.sys.Stdio, ui.desktop.CredentialHost }
 
@@ -60,8 +60,8 @@ pub fn mcp_query(mut s: Session, sql: str, limit: u64) -> ResultSet needs { DbSy
             let _ = must(mut s, "BEGIN READ ONLY")?
             let w = opening_word(text)
             let r = if w == "show" || w == "explain" { must_run(mut s, text, limit)? } else {
-                let _ = must(mut s, "DECLARE vein_mcp NO SCROLL CURSOR FOR $text")?
-                must_run(mut s, "FETCH FORWARD ${limit + 1} FROM vein_mcp", limit)?
+                let _ = must(mut s, "DECLARE tablehatch_mcp NO SCROLL CURSOR FOR $text")?
+                must_run(mut s, "FETCH FORWARD ${limit + 1} FROM tablehatch_mcp", limit)?
             }
             let _ = s.run("ROLLBACK", 1)
             r
@@ -92,7 +92,7 @@ pub fn mcp_serve(mut s: Session, p: Profile, tool: str, a: McpArgs) -> str needs
 
 /// Nothing runs unless it can be logged, so the log can be relied on.
 fn mcp_log(p: Profile, tool: str, sql: str) needs { DbSys, std.sys.Env } fails { DbError } {
-    if !log_ai(AiCall { profile: p.id.clone(), tool: tool.clone(), sql: sql.clone(), at: std.sys.Clock.wall().ns / 1_000_000_000 }) { fail DbError { message: "Vein couldn't write its log of AI queries, so nothing was run." } }
+    if !log_ai(AiCall { profile: p.id.clone(), tool: tool.clone(), sql: sql.clone(), at: std.sys.Clock.wall().ns / 1_000_000_000 }) { fail DbError { message: "TableHatch couldn't write its log of AI queries, so nothing was run." } }
 }
 
 /// Leaves a change for the person. The database isn't involved until they look at it.
@@ -131,7 +131,7 @@ priv fn mcp_do(now: std.sync.Mutex<McpNow>, watch: std.sync.Channel<u64>, job: M
     let pw = stored ?? ""
     let s = session_open(p, pw, false) catch { e => {
         let refused = e.message.contains("denied") || e.message.contains("uthentication")
-        fail DbError { message: if stored is .None && refused { "${e.message}\nVein found no password for this connection in the Keychain. Open the connection in Vein and save its password." } else { e.message.clone() } }
+        fail DbError { message: if stored is .None && refused { "${e.message}\nTableHatch found no password for this connection in the Keychain. Open the connection in TableHatch and save its password." } else { e.message.clone() } }
     } }
     let key = s.cancel_key()
     let until = std.sys.Clock.now() + MCP_TIMEOUT_NS

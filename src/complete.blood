@@ -1,5 +1,5 @@
 /// Autocomplete for the SQL editor, and the fuzzy ranking the command palette shares with it.
-namespace vein
+namespace tablehatch
 
 @derive(Copy, Eq, Show)
 pub enum HintKind { Column, Table, Keyword }

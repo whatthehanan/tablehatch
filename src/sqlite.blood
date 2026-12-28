@@ -1,5 +1,5 @@
 /// SQLite through the system `libsqlite3`, so files behave exactly as they do everywhere else.
-namespace vein
+namespace tablehatch
 
 /// Handles are opaque addresses. SQLite is opened in serialized mode, so `interrupt` may be
 /// called from the UI thread while a worker is stepping.
