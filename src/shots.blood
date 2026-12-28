@@ -17,6 +17,8 @@ pub fn scenario(name: str) -> Vec<str> {
         "query" => ["open", "customers", "orders", "query"]
         "hints" => ["open", "hints"]
         "fail" => ["open", "bad"]
+        "ai" => ["open", "customers", "ai"]
+        "proposal" => ["open", "ai", "review"]
         "danger" => ["open", "danger"]
         "rehearse" => ["open", "customers", "rehearse"]
         "rehearse-delete" => ["open", "rehearse-delete"]
@@ -62,6 +64,8 @@ pub fn script(s: State, part: str) -> Vec<Msg> {
         "bad" => [.OpenText("SELECT nope FROM customers;"), .Run(false)]
         "rehearse" => [.OpenText("UPDATE orders\nSET status = 'refunded', total = 0\nWHERE customer_id = 3;"), .Rehearse]
         "rehearse-delete" => [.OpenText("DELETE FROM customers WHERE id = 3;"), .Rehearse]
+        "ai" => [.AiSheet]
+        "review" => if s.proposals.len() > 0 { [.Review(s.proposals[0].id.clone()), .Rehearse] } else { [] }
         "danger" => [.OpenText("DELETE FROM orders;"), .Run(false)]
         "palette" => [.Palette, .PaletteText("or")]
         "menu" => [click(3, 200.0, 1), .OpenMenu(Menu { what: .Rows, x: 700.0, y: 200.0 })]

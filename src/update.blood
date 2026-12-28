@@ -89,6 +89,11 @@ pub fn update(mut s: State, move m: Msg, mut fx: Vec<Fx>) {
             }
         }
         .PickEngine(i) => { s.form.profile.engine = match i { 0 => .Sqlite, 1 => .Mysql, _ => .Postgres }; s.form.note = "" }
+        .PickAccess(i) => { s.form.profile.ai = match i { 0 => .Off, 1 => .Read, _ => .Propose } }
+        .Inbox => fx.push(.ReadInbox { log: s.overlay is .Ai })
+        .AiSheet => { s.overlay = .Ai; fx.push(.ReadInbox { log: true }) }
+        .Review(id) => review(mut s, id, mut fx)
+        .Decline(id) => decline(mut s, id, mut fx)
         .PickColor(i) => { s.form.profile.color = i }
         .FlipTls => { s.form.profile.tls = !s.form.profile.tls; s.form.note = "" }
         .FlipSsh => { s.form.profile.ssh = !s.form.profile.ssh; s.form.note = "" }
@@ -546,6 +551,68 @@ priv fn unlocked(mut s: State, c: u64, t: u64) -> bool {
     false
 }
 
+// ---- what AI clients propose
+
+priv fn profile_ix(s: State, id: str) -> Option<u64> {
+    for i in 0..s.saved.profiles.len() { if s.saved.profiles[i].id == id { return .Some(i) } }
+    .None
+}
+
+/// Takes in what is waiting on disk, and says so when something is new.
+pub fn on_proposals(mut s: State, move list: Vec<Proposal>) {
+    let fresh = 0u64
+    let name = ""
+    let keep: Vec<Proposal> = []
+    for q in list {
+        // Only a connection that is still saved can be reviewed.
+        let .Some(i) = profile_ix(s, q.profile) else { continue }
+        let known = false
+        for o in s.proposals { if o.id == q.id { known = true } }
+        if !known { fresh += 1; name = s.saved.profiles[i].name.clone() }
+        keep.push(q.clone())
+    }
+    s.proposals = move keep
+    // The open list already shows them.
+    if s.overlay is .Ai { return }
+    if fresh == 1 { s.toast("An AI client proposed a change to $name. Open it with the sparkles button.", .Info) }
+    if fresh > 1 { s.toast("AI clients proposed $fresh changes. Open them with the sparkles button.", .Info) }
+}
+
+/// Opens a proposal in a tab of its own. Nothing runs yet.
+priv fn review(mut s: State, id: str, mut fx: Vec<Fx>) {
+    let found: Option<Proposal> = .None
+    for q in s.proposals { if q.id == id { found = .Some(q.clone()) } }
+    let .Some(q) = found else { return }
+    let .Some(i) = profile_ix(s, q.profile) else { return }
+    let p = s.saved.profiles[i].clone()
+    // The file could have been written by anything, so the server's checks are made again.
+    let why = proposal_problem(p, q.sql)
+    if !why.is_empty() { s.toast(why, .Bad); return }
+    s.overlay = .None
+    connect(mut s, move p, .None, false, mut fx)
+    let .Some(c) = s.cur else { return }
+    if s.conns[c].profile.id != q.profile { return }
+    for t in 0..s.conns[c].tabs.len() { if s.conns[c].tabs[t].proposal is .Some(o) { if o.id == id { s.conns[c].active = t; return } } }
+    let tab = s.id()
+    add_tab(mut s, c, Tab { id: tab, title: "Proposal", editor: Editor.of(q.sql), proposal: .Some(move q) })
+    s.focus = .Some(.Editor)
+}
+
+priv fn decline(mut s: State, id: str, mut fx: Vec<Fx>) {
+    let found: Option<Proposal> = .None
+    for q in s.proposals { if q.id == id { found = .Some(q.clone()) } }
+    let .Some(q) = found else { return }
+    answer_proposal(mut s, Proposal { answer: .Discarded, ..q.clone() }, mut fx)
+    // Its tab goes too. An open rehearsal is rolled back by closing it.
+    for c in 0..s.conns.len() { for t in 0..s.conns[c].tabs.len() { if s.conns[c].tabs[t].proposal is .Some(o) { if o.id == id { close_tab(mut s, c, t, mut fx); return } } } }
+}
+
+priv fn answer_proposal(mut s: State, move q: Proposal, mut fx: Vec<Fx>) {
+    let id = q.id.clone()
+    s.proposals.retain(|o| o.id != id)
+    fx.push(.KeepProposal(move q))
+}
+
 // ---- rehearsing a change
 
 /// True when no rehearsal is in the way; otherwise says so.
@@ -572,7 +639,9 @@ priv fn start_trial(mut s: State, c: u64, t: u64, mut fx: Vec<Fx>) {
     s.conns[c].tabs[t].error = ""
     let tab = s.conns[c].tabs[t].id
     s.conns[c].trial = .Some(tab)
-    ask(mut s, c, .Rehearse { tab, seq, schema: s.conns[c].schema(), sql }, mut fx)
+    // A proposal means the schema it was written for, whatever the sidebar shows by now.
+    let schema = match s.conns[c].tabs[t].proposal { .Some(q) => q.schema.clone(), .None => s.conns[c].schema() }
+    ask(mut s, c, .Rehearse { tab, seq, schema, sql }, mut fx)
 }
 
 priv fn end_trial(mut s: State, c: u64, t: u64, keep: bool, mut fx: Vec<Fx>) {
@@ -641,6 +710,7 @@ priv fn on_settled(mut s: State, c: u64, tab: u64, kept: bool, error: str, mut f
             if kept {
                 s.saved.remember(HistoryItem { profile: s.conns[c].profile.id.clone(), sql: k.sql.clone(), at: s.epoch, ok: error.is_empty(), ms: k.took_us / 1000 })
                 fx.push(.Persist)
+                if error.is_empty() { if std.mem.replace(mut s.conns[c].tabs[t].proposal, .None) is .Some(q) { answer_proposal(mut s, Proposal { answer: .Committed, ran: k.sql.clone(), rows: k.affected, ..q.clone() }, mut fx) } }
             }
             s.conns[c].tabs[t].ran = kept || !error.is_empty()
             s.conns[c].tabs[t].grids = [Grid.of(move set, [])]
@@ -1020,6 +1090,8 @@ priv fn run_query(mut s: State, c: u64, t: u64, all: bool, mut fx: Vec<Fx>) {
     s.hints = []
     if s.conns[c].tabs[t].trial is .Some(_) { s.toast("Commit or discard this change first.", .Info); return }
     if s.conns[c].tabs[t].running { s.toast("Still running. Press ⌘. to stop it.", .Info); return }
+    // What an AI client wrote is always looked at before it counts.
+    if s.conns[c].tabs[t].proposal is .Some(_) { start_trial(mut s, c, t, mut fx); return }
     let engine = s.conns[c].profile.engine
     let ed = s.conns[c].tabs[t].editor
     let source = if ed.has_selection() { ed.selected() } else { ed.text.clone() }

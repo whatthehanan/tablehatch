@@ -32,7 +32,9 @@ priv fn mcp_say(gate: std.sync.Mutex<u64>, text: str) needs { std.sys.Stdio } {
     gate.with { mut n => { n += 1; std.sys.Stdio.write_out(line) catch { _ => {} } } }
 }
 
-priv fn mcp_find(profiles: Vec<Profile>, want: str) -> Profile fails { DbError } {
+/// The connection a client means. One that is off to AI clients looks as if it didn't exist.
+pub fn mcp_find(all: Vec<Profile>, want: str) -> Profile fails { DbError } {
+    let profiles = [p.clone() for p in all if !(p.ai is .Off)]
     for p in profiles { if p.id == want { return p.clone() } }
     let low = std.text.ascii_lower_str(want)
     let hits = [p.clone() for p in profiles if std.text.ascii_lower_str(p.name) == low]
@@ -88,16 +90,42 @@ pub fn mcp_serve(mut s: Session, p: Profile, tool: str, a: McpArgs) -> str needs
     mcp_rows(mcp_query(mut s, a.sql, a.max_rows)?)
 }
 
+/// Nothing runs unless it can be logged, so the log can be relied on.
+fn mcp_log(p: Profile, tool: str, sql: str) needs { DbSys, std.sys.Env } fails { DbError } {
+    if !log_ai(AiCall { profile: p.id.clone(), tool: tool.clone(), sql: sql.clone(), at: std.sys.Clock.wall().ns / 1_000_000_000 }) { fail DbError { message: "Vein couldn't write its log of AI queries, so nothing was run." } }
+}
+
+/// Leaves a change for the person. The database isn't involved until they look at it.
+fn mcp_propose(p: Profile, a: McpArgs) -> str needs { DbSys, std.sys.Env } fails { DbError } {
+    let why = proposal_problem(p, a.sql)
+    if !why.is_empty() { fail DbError { message: why } }
+    let now = std.sys.Clock.wall().ns / 1_000_000_000
+    // Counted per connection, so ones left behind by a deleted connection don't stop the others.
+    let open = [q.id.clone() for q in waiting_proposals(now) if q.profile == p.id]
+    if open.len() >= PROPOSALS_MAX { fail DbError { message: "$PROPOSALS_MAX proposals for ${p.name} are waiting for the person already. Ask them to look at those first." } }
+    mcp_log(p, "propose_change", a.sql)?
+    let q = Proposal { id: new_proposal_id()?, profile: p.id.clone(), schema: a.schema.clone(), sql: bare_statement(a.sql), reason: a.reason.trim().clone(), at: now }
+    let bad = store_proposal(q)
+    if !bad.is_empty() { fail DbError { message: bad } }
+    proposal_status(q)
+}
+
 /// Runs one tool. The answer is JSON text; a failure is a message for the model.
 priv fn mcp_do(now: std.sync.Mutex<McpNow>, watch: std.sync.Channel<u64>, job: McpJob) -> str needs { McpSys } fails { DbError } {
     let (saved, note) = load_saved()
     if !note.is_empty() { fail DbError { message: note.clone() } }
     if job.tool == "list_connections" { return mcp_connections(saved.profiles) }
+    if job.tool == "check_proposal" {
+        let .Some(q) = load_proposal(job.args.proposal) else { fail DbError { message: "There is no such proposal. Answered ones are forgotten after a week." } }
+        return proposal_status(q)
+    }
     let found = mcp_find(saved.profiles, job.args.connection)?
+    if job.tool == "propose_change" { return mcp_propose(found, job.args)? }
     let p = Profile { read_only: true, ..found.clone() }
     if job.tool == "run_query" {
         let why = mcp_refusal(job.args.sql, p.engine)
         if !why.is_empty() { fail DbError { message: why } }
+        mcp_log(p, job.tool, job.args.sql)?
     }
     let stored = if p.engine is .Sqlite { Option<str>.Some("") } else { password_get(p.id) }
     let pw = stored ?? ""

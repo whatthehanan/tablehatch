@@ -1,12 +1,12 @@
 # Using Vein from an AI client
 
-Vein is an [MCP](https://modelcontextprotocol.io) server. Claude and other AI clients can use it to explore the databases you saved in Vein and answer questions about them. The client starts Vein in the background when it needs it, so the window doesn't have to be open.
+Vein is an [MCP](https://modelcontextprotocol.io) server. Claude and other AI clients can use it to explore the databases you saved in Vein and answer questions about them. Where you allow it, they can also propose a change, which you review and commit in Vein. The client starts Vein in the background when it needs it, so the window doesn't have to be open.
 
 ## Before you start
 
 1. [Install Vein](../README.md#install) in `/Applications`. If you keep it elsewhere, change the path in the steps below. It must be a full path.
 2. Open Vein and save at least one connection, with its password.
-3. Check that you're happy for the client to read [every connection you saved](#what-a-client-can-and-cant-do).
+3. Choose what clients may do with each connection, under **AI clients** in Edit connection: **No access**, **Read**, or **Propose**, which includes reading. Connections start at **Read**.
 
 ## Add it to a client
 
@@ -64,25 +64,39 @@ Any client that can run a local (stdio) MCP server works. Give it this command:
 - "Which databases do I have in Vein?"
 - "What tables are in my shop database, and how are they related?"
 - "Which ten customers spent the most last month?"
+- "Customers 1 and 2 moved to Oslo. Propose that change." (needs **Propose**)
 
 ## Tools
 
 | Tool | What it does | Arguments |
 | --- | --- | --- |
-| `list_connections` | Lists the saved connections | none |
+| `list_connections` | Lists the connections clients may use, and whether each takes proposals | none |
 | `list_tables` | Lists tables, views and other schemas | `connection`, optional `schema`, `search` |
 | `describe_table` | Shows columns, keys, foreign keys, indexes and the `CREATE` statement | `connection`, `table`, optional `schema` |
 | `run_query` | Runs one read-only statement | `connection`, `sql`, optional `schema`, `max_rows` |
+| `propose_change` | Hands one `UPDATE` or `DELETE` to you, and changes nothing itself | `connection`, `sql`, `reason`, optional `schema` |
+| `check_proposal` | Says whether you committed or discarded it | `proposal_id` |
 
 `connection` is a name or id from `list_connections`. `schema` is a PostgreSQL schema or a MySQL database.
 
+## Review a proposed change
+
+A dot on the sparkles button at the bottom left means a change is waiting. The window must be open for you to see it, but not for the client to propose it.
+
+1. Click the button, then **Review**. The statement opens in a tab, with the client's reason above it. Nothing has run yet, and you can edit it.
+2. Press **Rehearse**. Vein runs it in a transaction and shows each row before and after.
+3. Press **Commit** to keep it, or **Discard** to undo the rehearsal. **Decline** turns the proposal down.
+
+The same button shows the latest queries that clients ran. Vein keeps them in `ai-log.jsonl`, next to its settings in `~/Library/Application Support/Vein`. The log holds the SQL, not the results. If Vein can't write the log, it doesn't run the query.
+
 ## What a client can and can't do
 
-- **It can't write**, even on connections you can edit in the app. Vein only accepts statements that start with `SELECT`, `WITH`, `VALUES` or `EXPLAIN`, plus `PRAGMA` on SQLite, `SHOW`, `DESCRIBE` and `TABLE` on MySQL, and `SHOW` and `TABLE` on PostgreSQL. SQLite files are opened read-only. On MySQL and PostgreSQL, queries run in a read-only transaction that is rolled back.
+- **It can't write.** Only you can commit a change it proposes. `run_query` only accepts statements that start with `SELECT`, `WITH`, `VALUES` or `EXPLAIN`, plus `PRAGMA` on SQLite, `SHOW`, `DESCRIBE` and `TABLE` on MySQL, and `SHOW` and `TABLE` on PostgreSQL. SQLite files are opened read-only. On MySQL and PostgreSQL, queries run in a read-only transaction that is rolled back.
 - **Functions are the exception.** A function your database user may call can have effects a read-only transaction doesn't stop, such as ending another session. A database user with few rights is the safest choice.
-- **It can see every saved connection.** There is no switch per connection yet. What a query returns goes to the AI client.
+- **It sees the connections you let it see.** One set to **No access** isn't listed and can't be used. What a query returns goes to the AI client.
+- **It can propose only where you allow it**, and never on a connection marked **Read-only**. At most 20 proposals can wait for each connection.
 - **It never gets your passwords** or database user names from `list_connections`. Passwords stay in the macOS Keychain.
-- **It leaves Vein's settings alone.** Its queries don't appear in Vein's history.
+- **It leaves Vein's settings alone.** Its queries appear in the AI clients list, not in Vein's history.
 
 ## Limits
 

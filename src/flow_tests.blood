@@ -42,7 +42,7 @@ priv fn go(mut s: State, move m: Msg, boxes: Vec<std.sync.Channel<Req>>, replies
     rest(mut s, s.cur ?? 0, boxes, replies, pw)
 }
 
-enum Case { Reshapes, Rehearses, Edits, Stops(str), Refuses, StopsImport { path: str, size: u64 } }
+enum Case { Reshapes, Rehearses, Reviews, FarReview, Edits, Stops(str), Refuses, StopsImport { path: str, size: u64 } }
 
 /// Runs one case with every worker thread up, and returns what went wrong, or "".
 priv fn rig(case: Case, p: Profile, pw: str) -> str needs { DbSys, std.tasks.Tasks } {
@@ -53,7 +53,7 @@ priv fn rig(case: Case, p: Profile, pw: str) -> str needs { DbSys, std.tasks.Tas
     let said = scope {
         let tasks = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
         for i in 0..SLOTS + 1 { tasks.push_linear(fork { slot_worker(i, boxes[i], sink) }) }
-        let result = match case { .Reshapes => reshapes(p, pw, replies, boxes), .Edits => edits(p, pw, replies, boxes), .Rehearses => rehearses(p, pw, replies, boxes), .Stops(slow) => stops(p, pw, slow, replies, boxes), .Refuses => refuses(p, pw, replies, boxes), .StopsImport { path, size } => stops_import(p, pw, path, size, replies, boxes) }
+        let result = match case { .Reshapes => reshapes(p, pw, replies, boxes), .Edits => edits(p, pw, replies, boxes), .Rehearses => rehearses(p, pw, replies, boxes), .Reviews => reviews(p, pw, replies, boxes), .FarReview => far_review(p, pw, replies, boxes), .Stops(slow) => stops(p, pw, slow, replies, boxes), .Refuses => refuses(p, pw, replies, boxes), .StopsImport { path, size } => stops_import(p, pw, path, size, replies, boxes) }
         for i in 0..SLOTS + 1 { std.sync.Channel.close(boxes[i]) }
         Vec.drain_with(move tasks) { move t => std.tasks.Task.join_ok(move t) }
         result

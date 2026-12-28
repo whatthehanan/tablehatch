@@ -259,6 +259,7 @@ priv fn rehearse_in(mut s: Session, schema: str, c: Change, mut r: Rehearsal) ne
         let stuck = keeps_changes(mut s, r.sql)?
         if !stuck.is_empty() { fail DbError { message: "This can't be rehearsed, because $stuck doesn't support transactions. Its changes couldn't be rolled back." } }
     }
+    let schema = if !schema.is_empty() || e is .Sqlite { schema.clone() } else { first_cell(mut s, if e is .Mysql { "select database()" } else { "select current_schema()" }) }
     let first = begin(mut s)
     if !first.is_empty() { fail DbError { message: first } }
     r.open = true

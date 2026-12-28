@@ -17,12 +17,14 @@ Fixes go into the next release. Older versions aren't patched.
 
 ## The MCP server
 
-An AI client can read every connection saved in Vein, but isn't meant to be able to write. A way around that is a vulnerability, and so is a way to get a password out of it.
+An AI client can read the saved connections that aren't set to **No access**, but isn't meant to be able to write. Where a connection allows it, a client can propose a change, which runs only when a person rehearses it in the window and is kept only when they commit it. A way around any of that is a vulnerability, and so is a way to get a password out of it.
 
 These are known limits:
 
 - A database function can have effects that a read-only transaction doesn't stop. Connect with a database user that has few rights.
-- Text in a database can try to give instructions to the AI client that reads it.
+- Text in a database can try to give instructions to the AI client that reads it. A proposal can come from such text, so read the statement and its rows, not only the reason.
+- Any program running as your user can write a proposal file. It is checked like any other, and still waits for you.
+- The log of AI queries is a plain file that your user can read and change.
 - Query results go to the AI client, and from there to whoever runs its model.
 
 [Using Vein from an AI client](docs/mcp.md#what-a-client-can-and-cant-do) has the details.

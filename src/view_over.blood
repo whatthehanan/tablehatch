@@ -38,6 +38,7 @@ pub fn overlays(s: State, w: f32, h: f32, p: Pal, mut v: ui.View<Msg>) {
         .Index => sheet(mut v, 440.0, w, p) { mut v => index_card(s, p, mut v) }
         .Import => import_sheet(s, w, h, p, mut v)
         .Shortcuts => keys_help(w, p, mut v)
+        .Ai => sheet(mut v, 660.0, w, p) { mut v => ai_card(s, h, p, mut v) }
     }
     toasts(s, w, h, p, mut v)
 }
@@ -341,6 +342,45 @@ priv fn palette_box(s: State, text: str, list: Vec<Entry>, pick: u64, from: u64,
     v.col("card", ui.Box { w: .Fixed(wide), style: card }) { mut v => palette_card(s, text, list, pick, from, show, p, mut v) }
 }
 
+/// What AI clients want to change, and what they ran.
+priv fn ai_card(s: State, h: f32, p: Pal, mut v: ui.View<Msg>) {
+    txt(mut v, "t", "AI clients", 15.0, ui.FACE_SEMIBOLD, p.text)
+    v.scroll("list", ui.Box { h: .Fixed(clamp(h - 260.0, 200.0, 480.0)), gap: 8.0, pad: ui.Insets { left: 0.0, top: 0.0, right: 10.0, bottom: 0.0 } }) { mut v =>
+        txt(mut v, "h1", "Proposed changes", 12.0, ui.FACE_SEMIBOLD, p.dim)
+        if s.proposals.len() == 0 { txt(mut v, "none", "Nothing is waiting for you.", 12.5, ui.FACE_REGULAR, p.faint) }
+        let card = v.style(ui.Style { bg: .Some(p.well), radius: 8.0, pad: ui.Insets.all(10.0) })
+        for i in 0..s.proposals.len() {
+            let q = s.proposals[i]
+            v.row_at("q", i, ui.Box { align: .Center, gap: 10.0, style: card }) { mut v =>
+                v.col("t", ui.Box { gap: 3.0 }) { mut v =>
+                    line(mut v, "n", "${name_of(s, q.profile)} · ${ago(s.epoch - q.at)}", 11.5, ui.FACE_MEDIUM, p.dim)
+                    line(mut v, "r", preview(q.reason), 13.0, ui.FACE_MEDIUM, p.text)
+                    line(mut v, "s", preview(q.sql), 11.0, ui.FACE_MONO, p.faint)
+                }
+                btn(mut v, "no", "Decline", .Plain, p, .Decline(q.id.clone()))
+                btn(mut v, "yes", "Review", .Primary, p, .Review(q.id.clone()))
+            }
+        }
+        v.rect("g", ui.Box { h: .Fixed(6.0) })
+        txt(mut v, "h2", "Activity", 12.0, ui.FACE_SEMIBOLD, p.dim)
+        if s.ai_log.len() == 0 { txt(mut v, "quiet", "Queries that AI clients run show up here.", 12.5, ui.FACE_REGULAR, p.faint) }
+        for i in 0..s.ai_log.len() {
+            let a = s.ai_log[i]
+            v.row_at("a", i, ui.Box { h: .Fixed(24.0), align: .Center, gap: 10.0 }) { mut v =>
+                sym(mut v, "i", if a.tool == "propose_change" { "pencil" } else { "eye" }, 11.0, p.faint)
+                line(mut v, "s", preview(a.sql), 11.0, ui.FACE_MONO, p.text)
+                txt(mut v, "w", "${name_of(s, a.profile)} · ${ago(s.epoch - a.at)}", 11.0, ui.FACE_REGULAR, p.faint)
+            }
+        }
+    }
+    buttons(mut v) { mut v => btn(mut v, "ok", "Done", .Primary, p, .Dismiss) }
+}
+
+priv fn name_of(s: State, id: str) -> str {
+    for q in s.saved.profiles { if q.id == id { return q.name.clone() } }
+    "Removed connection"
+}
+
 priv fn draft_note(s: State, p: Pal, mut v: ui.View<Msg>) {
     if s.draft_note.is_empty() { return }
     let t = ink(mut v, 12.5, ui.FACE_REGULAR, p.red)
@@ -377,8 +417,8 @@ priv fn index_card(s: State, p: Pal, mut v: ui.View<Msg>) {
 
 /// How many rows of fields the form has.
 priv fn form_rows(q: Profile) -> u64 {
-    if q.engine is .Sqlite { return 5 }
-    8 + (if q.tls { 1 } else { 0 }) + (if q.ssh { 3 } else { 0 })
+    if q.engine is .Sqlite { return 6 }
+    9 + (if q.tls { 1 } else { 0 }) + (if q.ssh { 3 } else { 0 })
 }
 
 priv fn form_card(f: Form, q: Profile, tall: f32, room: f32, p: Pal, mut v: ui.View<Msg>) {
@@ -416,6 +456,9 @@ priv fn form_fields(f: Form, q: Profile, p: Pal, mut v: ui.View<Msg>) {
             check(mut v, "ssh", "Use an SSH tunnel", q.ssh, p, .FlipSsh)
         }
         if q.engine is .Sqlite { check(mut v, "new", "Create the file if it's missing", f.create, p, .FlipCreate) }
+    }
+    labeled(mut v, "ai", "AI clients", p) { mut v =>
+        segments(mut v, "s", ["No access", "Read", "Propose"], match q.ai { .Off => 0, .Read => 1, .Propose => 2 }, true, p, |i| .PickAccess(i))
     }
     if q.engine is .Sqlite { return }
     if q.tls {
