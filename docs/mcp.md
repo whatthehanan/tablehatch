@@ -94,7 +94,7 @@ The same button shows the latest queries that clients ran. Vein keeps them in `a
 - **It can't write.** Only you can commit a change it proposes. `run_query` only accepts statements that start with `SELECT`, `WITH`, `VALUES` or `EXPLAIN`, plus `PRAGMA` on SQLite, `SHOW`, `DESCRIBE` and `TABLE` on MySQL, and `SHOW` and `TABLE` on PostgreSQL. SQLite files are opened read-only. On MySQL and PostgreSQL, queries run in a read-only transaction that is rolled back.
 - **Functions are the exception.** A function your database user may call can have effects a read-only transaction doesn't stop, such as ending another session. A database user with few rights is the safest choice.
 - **It sees the connections you let it see.** One set to **No access** isn't listed and can't be used. What a query returns goes to the AI client.
-- **It can propose only where you allow it**, and never on a connection marked **Read-only**. At most 20 proposals can wait at once.
+- **It can propose only where you allow it**, and never on a connection marked **Read-only**. At most 20 proposals can wait for each connection.
 - **It never gets your passwords** or database user names from `list_connections`. Passwords stay in the macOS Keychain.
 - **It leaves Vein's settings alone.** Its queries appear in the AI clients list, not in Vein's history.
 

@@ -91,16 +91,18 @@ pub fn mcp_serve(mut s: Session, p: Profile, tool: str, a: McpArgs) -> str needs
 }
 
 /// Nothing runs unless it can be logged, so the log can be relied on.
-priv fn mcp_log(p: Profile, tool: str, sql: str) needs { McpSys } fails { DbError } {
+fn mcp_log(p: Profile, tool: str, sql: str) needs { DbSys, std.sys.Env } fails { DbError } {
     if !log_ai(AiCall { profile: p.id.clone(), tool: tool.clone(), sql: sql.clone(), at: std.sys.Clock.wall().ns / 1_000_000_000 }) { fail DbError { message: "Vein couldn't write its log of AI queries, so nothing was run." } }
 }
 
 /// Leaves a change for the person. The database isn't involved until they look at it.
-priv fn mcp_propose(p: Profile, a: McpArgs) -> str needs { McpSys } fails { DbError } {
+fn mcp_propose(p: Profile, a: McpArgs) -> str needs { DbSys, std.sys.Env } fails { DbError } {
     let why = proposal_problem(p, a.sql)
     if !why.is_empty() { fail DbError { message: why } }
     let now = std.sys.Clock.wall().ns / 1_000_000_000
-    if waiting_proposals(now).len() >= PROPOSALS_MAX { fail DbError { message: "$PROPOSALS_MAX proposals are waiting for the person already. Ask them to look at those first." } }
+    // Counted per connection, so ones left behind by a deleted connection don't stop the others.
+    let open = [q.id.clone() for q in waiting_proposals(now) if q.profile == p.id]
+    if open.len() >= PROPOSALS_MAX { fail DbError { message: "$PROPOSALS_MAX proposals for ${p.name} are waiting for the person already. Ask them to look at those first." } }
     mcp_log(p, "propose_change", a.sql)?
     let q = Proposal { id: new_proposal_id()?, profile: p.id.clone(), schema: a.schema.clone(), sql: bare_statement(a.sql), reason: a.reason.trim().clone(), at: now }
     let bad = store_proposal(q)

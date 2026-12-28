@@ -99,3 +99,118 @@ test "the answer names what was committed, and a proposal isn't kept as a query"
     update(mut s, .Review("0123456789abcde0"), mut fx)
     assert s.conns[0].tabs.len() == n
 }
+
+/// Reviews from the home screen, with old tabs to restore, and checks which database a change reaches.
+priv fn far_review(p: Profile, pw: str, replies: std.sync.Channel<Reply>, boxes: Vec<std.sync.Channel<Req>>) -> str needs { SqliteSys } {
+    let mine = if p.engine is .Mysql { p.database.clone() } else { "public" }
+    let made = if p.engine is .Mysql { "create database" } else { "create schema" }
+    let gone = if p.engine is .Mysql { "drop database if exists vein_far" } else { "drop schema if exists vein_far cascade" }
+    let s = State {}
+    s.saved.profiles = [Profile { ai: .Propose, ..p.clone() }]
+    go(mut s, .OpenProfile(p.id.clone()), boxes, replies, pw)
+    let setup = "$gone; $made vein_far;"
+    for at in [mine.clone(), "vein_far"] { setup.push(" drop table if exists $at.vein_spot; create table $at.vein_spot (id int primary key, v int); insert into $at.vein_spot values (1, 1);") }
+    go(mut s, .OpenText(setup), boxes, replies, pw)
+    go(mut s, .Run(true), boxes, replies, pw)
+    if s.overlay is .Confirm(_) { go(mut s, .Yes, boxes, replies, pw) }
+    go(mut s, .CloseConn, boxes, replies, pw)
+    if s.overlay is .Confirm(_) { go(mut s, .Yes, boxes, replies, pw) }
+    if s.conns.len() != 0 || s.kept.len() == 0 { return "disconnecting kept no tabs" }
+    let q = Proposal { id: "0123456789abcdef", profile: p.id.clone(), schema: "vein_far", sql: "update vein_spot set v = 7 where id = 1" }
+    on_proposals(mut s, [q.clone()])
+    // A wrong address first: the proposal has to stay.
+    let good = s.saved.profiles[0].clone()
+    s.saved.profiles[0].port = "1"
+    go(mut s, .Review(q.id.clone()), boxes, replies, pw)
+    if !(s.conns[0].phase is .Failed) || s.proposals.len() != 1 { return "a failed connection lost the proposal" }
+    go(mut s, .CloseConn, boxes, replies, pw)
+    if s.overlay is .Confirm(_) { go(mut s, .Yes, boxes, replies, pw) }
+    if s.conns.len() != 0 || s.proposals.len() != 1 { return "closing the failed one lost the proposal" }
+    s.saved.profiles[0] = move good
+    go(mut s, .Review(q.id.clone()), boxes, replies, pw)
+    let t = s.conns[0].active
+    if s.conns[0].tabs.len() < 2 || s.conns[0].tabs[t].proposal is .None { return "the tab didn't survive connecting" }
+    go(mut s, .Rehearse, boxes, replies, pw)
+    if s.conns[0].tabs[t].trial is .None { return "rehearse: ${s.conns[0].tabs[t].grids[0].set.error}" }
+    go(mut s, .Commit, boxes, replies, pw)
+    let one = value_of(mut s, "select v from $mine.vein_spot", boxes, replies, pw)
+    let two = value_of(mut s, "select v from vein_far.vein_spot", boxes, replies, pw)
+    if one != "1" || two != "7" { return "a named schema: $one and $two" }
+    // The sidebar shows the other one, but the proposal was written for the connection's own.
+    go(mut s, .PickSchema("vein_far"), boxes, replies, pw)
+    if s.conns[0].schema() != "vein_far" { return "the sidebar didn't switch" }
+    on_proposals(mut s, [Proposal { id: "0123456789abcde0", schema: "", sql: "update vein_spot set v = 8 where id = 1", ..q.clone() }])
+    go(mut s, .Review("0123456789abcde0"), boxes, replies, pw)
+    go(mut s, .Rehearse, boxes, replies, pw)
+    go(mut s, .Commit, boxes, replies, pw)
+    one = value_of(mut s, "select v from $mine.vein_spot", boxes, replies, pw)
+    two = value_of(mut s, "select v from vein_far.vein_spot", boxes, replies, pw)
+    if one != "8" || two != "7" { return "the connection's own schema: $one and $two" }
+    go(mut s, .OpenText("$gone; drop table $mine.vein_spot;"), boxes, replies, pw)
+    go(mut s, .Run(true), boxes, replies, pw)
+    if s.overlay is .Confirm(_) { go(mut s, .Yes, boxes, replies, pw) }
+    ""
+}
+
+test "flow: a proposal opened from the home screen reaches the database it was written for" {
+    provide { FlowSys, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let cases: Vec<(Profile, str)> = []
+        if mysql_profile() is .Some((p, pw)) { cases.push((p.clone(), pw.clone())) }
+        if pg_profile() is .Some((p, pw)) { cases.push((p.clone(), pw.clone())) }
+        for (p, pw) in cases {
+            let said = rig(.FarReview, p, pw)
+            assert said == ""
+        }
+    }
+}
+
+test "mcp: the proposal tools need their arguments" {
+    let old = false
+    assert said(modern("tools/call", ",\"name\":\"propose_change\",\"arguments\":{\"connection\":\"x\",\"sql\":\"delete from t\"}"), mut old).contains("`reason` is required")
+    assert said(modern("tools/call", ",\"name\":\"propose_change\",\"arguments\":{\"connection\":\"x\",\"reason\":\"y\"}"), mut old).starts_with("[refuse]")
+    assert said(modern("tools/call", ",\"name\":\"propose_change\",\"arguments\":{\"connection\":\"x\",\"sql\":\"delete from t\",\"reason\":\"y\"}"), mut old).starts_with("[call \"a\" propose_change x")
+    assert said(modern("tools/call", ",\"name\":\"check_proposal\",\"arguments\":{}"), mut old).starts_with("[refuse]")
+    assert said(modern("tools/call", ",\"name\":\"check_proposal\",\"arguments\":{\"proposal_id\":\"z\"}"), mut old).starts_with("[call")
+}
+
+test "mcp: proposing saves a file and a log line, and leaves the database alone" {
+    provide { McpTestSys } {
+        let dir = std.r#test.TempDir.with_prefix("vein-propose")?
+        let home = std.path.join(dir.path(), "home")
+        let file = std.path.join(dir.path(), "t.db")
+        let bad = try {
+            let vars = std.sys.EnvMap.from([("VEIN_HOME", home.clone())])?
+            provide { std.sys.Env.Fixed(move vars) } {
+                try { check_proposing(Profile { id: "a", name: "Shop", engine: .Sqlite, path: file.clone(), ai: .Propose }, home)?; "" } catch { e => e.message.clone() }
+            }
+        } catch { _ => "bad variables" }
+        dir.close()?
+        assert bad == ""
+    }
+}
+
+priv fn check_proposing(p: Profile, home: str) needs { DbSys, std.sys.Env } fails { DbError } {
+    make_items(p)?
+    let before = std.sys.Fs.read(p.path) catch { _ => fail DbError { message: "no file" } }
+    let a = McpArgs { sql: "delete from items where id = 1;", reason: " Old " }
+    let said = mcp_propose(p, a)?
+    expect(said.contains("\"status\":\"waiting\""), "answering")?
+    let list = waiting_proposals(0)
+    expect(list.len() == 1 && list[0].reason == "Old" && list[0].sql == "delete from items where id = 1" && list[0].profile == "a", "saving")?
+    let after = std.sys.Fs.read(p.path) catch { _ => fail DbError { message: "no file" } }
+    expect(before == after, "leaving the database alone")?
+    expect(load_ai_log().len() == 1, "logging")?
+    expect(load_proposal("../../vein") is .None && load_proposal("") is .None, "refusing other files")?
+    expect(store_proposal(Proposal { answer: .Discarded, ..list[0].clone() }).is_empty() && waiting_proposals(0).len() == 0, "answering it")?
+    expect(proposal_status(load_proposal(list[0].id) ?? Proposal {}).contains("discarded"), "telling the client")?
+    let _ = waiting_proposals(list[0].at + 8 * 86400)
+    expect(load_proposal(list[0].id) is .None, "forgetting it")?
+    for _ in 0..PROPOSALS_MAX { let _ = mcp_propose(p, a)? }
+    expect((try mcp_propose(p, a)).is_err(), "stopping at the limit")?
+    expect((try mcp_propose(Profile { id: "b", ..p.clone() }, a)).is_ok(), "counting each connection by itself")?
+    expect((try mcp_propose(Profile { id: "c", ai: .Read, ..p.clone() }, a)).is_err(), "refusing without access")?
+    // A log that can't be written stops the call.
+    let log = std.path.join(home, "ai-log.jsonl")
+    let blocked = try { std.sys.Fs.remove(log)?; std.sys.Fs.make_dir_all(log)?; true } catch { _ => false }
+    expect(blocked && (try mcp_log(p, "run_query", "select 1")).is_err() && (try mcp_propose(Profile { id: "d", ..p.clone() }, a)).is_err(), "needing the log")?
+}
