@@ -73,6 +73,10 @@ fn perform(mut s: State, move first: Vec<Fx>, boxes: Vec<std.sync.Channel<Req>>,
                         .None => open_path(mut s, paths[0], mut fx)
                     } } }
                 }
+                .ChooseProject => {
+                    let got = try { ui.desktop.open_files(ui.desktop.OpenFileOptions { title: .Some("Open a project folder"), can_choose_files: false, can_choose_directories: true })? } catch { _ => Option<Vec<str>>.None }
+                    if got is .Some(paths) { if paths.len() > 0 { update(mut s, .ScanProject(paths[0].clone()), mut fx) } }
+                }
                 .ChooseImport { csv, table } => {
                     let title = if !csv { "Run an SQL file" } else if table.is_empty() { "Import CSV as a new table" } else { "Import CSV into $table" }
                     let kinds: Vec<str> = if csv { ["csv", "tsv", "txt"] } else { ["sql", "dump", "txt"] }
@@ -104,6 +108,8 @@ fn perform(mut s: State, move first: Vec<Fx>, boxes: Vec<std.sync.Channel<Req>>,
     quit
 }
 
+fn is_folder(path: str) -> bool needs { AppSys } { try { std.sys.Fs.stat(std.sys.Fs.resolve(path)?)?.kind is .Dir } catch { _ => false } }
+
 /// One message, start to finish.
 fn step(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>, boxes: Vec<std.sync.Channel<Req>>, replies: std.sync.Channel<Reply>, handle: u64) needs { AppSys } {
     s.now = std.sys.Clock.now()
@@ -130,7 +136,7 @@ fn settle_all(mut s: State, move list: Vec<Msg>, boxes: Vec<std.sync.Channel<Req
         update(mut s, m.clone(), mut fx)
         let _ = perform(mut s, move fx, boxes, 0)
         loop {
-            let owed = s.form.testing || s.asker.busy > 0
+            let owed = s.form.testing || s.asker.busy > 0 || s.project.busy
             for c in s.conns { if c.queued > 0 { owed = true } }
             if !owed { break }
             let r = replies.recv() catch { _ => break }
@@ -163,7 +169,7 @@ fn run(args: Vec<str>) -> u8 needs { AppSys, std.tasks.Tasks } {
         for i in 0..SLOTS + 1 { tasks.push_linear(fork { slot_worker(i, boxes[i], sink) }) }
         tasks.push_linear(fork { ask_worker(boxes[ASK_SLOT], sink) })
         if after(args, "--shot") is .Some(name) { for part in scenario(name) { let list = script(s, part); settle_all(mut s, move list, boxes, replies) } }
-        if after(args, "--open") is .Some(path) { let fx: Vec<Fx> = []; open_path(mut s, path, mut fx); perform(mut s, move fx, boxes, 0) }
+        if after(args, "--open") is .Some(path) { let fx: Vec<Fx> = []; if is_folder(path) { update(mut s, .ScanProject(path.clone()), mut fx) } else { open_path(mut s, path, mut fx) }; perform(mut s, move fx, boxes, 0) }
         window(mut s, boxes, replies, after(args, "--shot") is .Some(_))
         // A stuck server must not keep the app alive, so leave without waiting for the workers.
         std.sys.Process.exit(0)

@@ -34,7 +34,7 @@ Either way, macOS blocks Vein the first time you open it, because the app isn't 
 
 You can also [build it yourself](#build-from-source).
 
-Then press ⌘O to open a SQLite file, or ⌘N to connect to a server.
+Then press ⇧⌘O to open a project folder and let Vein find its databases, ⌘O to open a SQLite file, or ⌘N to connect to a server.
 
 ## Features
 
@@ -73,6 +73,19 @@ Then press ⌘O to open a SQLite file, or ⌘N to connect to a server.
 
 [The assistant](docs/assistant.md) explains how to set it up and what is sent.
 
+### Open a project
+
+⇧⌘O looks through a project's folder for its databases, so you don't have to copy settings by hand.
+
+![Three databases found in a project's settings, one of them marked production](docs/images/project.png)
+
+- It reads `.env` files, Docker Compose, Rails' `database.yml` and WordPress' `wp-config.php`, and finds SQLite files. It reads them as text and runs nothing.
+- A Compose service is reached through the port it opens on your Mac.
+- You check each connection before it is saved, and its password only goes to your Keychain if you say so.
+- Settings that say production start out read-only.
+
+It looks three folders deep, and skips examples, tests and folders such as `node_modules`.
+
 ### Connections
 
 - Up to eight open at once, each with its own tabs and color.
@@ -92,6 +105,7 @@ Then press ⌘O to open a SQLite file, or ⌘N to connect to a server.
 | ⌥⌘↩ | Rehearse the change at the cursor |
 | ⌘. | Stop |
 | ⌘J | Ask AI |
+| ⇧⌘O | Open a project folder |
 | ⌘F | Filter rows |
 | ⌘S | Commit staged changes, or save the query |
 

@@ -1,0 +1,602 @@
+/// Finds the databases a project uses, from the settings files in its folder. Files are read as
+/// text and never run. Nothing is saved or connected to from here.
+namespace vein
+
+/// One setting: its name and its value.
+pub struct Pair { pub key: str, pub value: str }
+/// One value in a YAML file, with the keys that lead to it. List items count from 0.
+pub struct Leaf { pub path: Vec<str>, pub value: str }
+
+/// A database a project's settings point to.
+pub struct ProjectDb {
+    pub profile: Profile
+    pub password: str = ""
+    /// The file and the setting it came from.
+    pub from: str = ""
+}
+
+pub struct Scan {
+    pub found: Vec<ProjectDb> = []
+    pub error: str = ""
+    /// Something worth knowing, such as a database whose port isn't open.
+    pub notes: Vec<str> = []
+}
+
+priv const SCAN_DIRS: u64 = 400
+priv const SCAN_DEPTH: u64 = 3
+priv const SCAN_FILE: u64 = 262_144
+priv const SCAN_FOUND: u64 = 40
+priv const SCAN_SKIP: [str; 12] = ["node_modules", "vendor", "target", "dist", "build", "venv", "__pycache__", "tmp", "log", "logs", "coverage", "Pods"]
+
+priv fn skipped(name: str) -> bool { for x in SCAN_SKIP { if x == name { return true } }; false }
+
+// ---- reading the formats
+
+priv fn word_byte(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' }
+
+/// The value of `key`. A later one replaces an earlier one.
+pub fn lookup(vars: Vec<Pair>, key: str) -> Option<str> {
+    let i = vars.len()
+    while i > 0 { i -= 1; if vars[i].key == key { return .Some(vars[i].value.clone()) } }
+    .None
+}
+
+/// Fills in `$NAME`, `${NAME}` and `${NAME:-default}`, as a shell and Docker Compose do.
+pub fn fill_vars(text: str, vars: Vec<Pair>) -> str {
+    let out = ""
+    let i = 0u64
+    while i < text.len() {
+        if text.byte(i) != '$' || i + 1 >= text.len() { let n = next_char(text, i); out.push(slice_text(text, i, n)); i = n; continue }
+        if text.byte(i + 1) == '$' { out.push("$$"); i += 2; continue }
+        if text.byte(i + 1) == '{' {
+            let to = i + 2
+            while to < text.len() && text.byte(to) != '}' { to += 1 }
+            if to >= text.len() { out.push(slice_text(text, i, to)); return out }
+            let inner = slice_text(text, i + 2, to)
+            let k = 0u64
+            while k < inner.len() && word_byte(inner.byte(k)) { k += 1 }
+            let rest = slice_text(inner, k, inner.len())
+            let got = lookup(vars, slice_text(inner, 0, k))
+            // With a colon, an empty value counts as missing.
+            let missing = match got { .Some(v) => v.is_empty() && rest.starts_with(":"), .None => true }
+            if missing { if rest.starts_with(":-") { out.push(slice_text(rest, 2, rest.len())) } else if rest.starts_with("-") { out.push(slice_text(rest, 1, rest.len())) } }
+            else { out.push(got ?? "") }
+            i = to + 1
+            continue
+        }
+        let to = i + 1
+        while to < text.len() && word_byte(text.byte(to)) { to += 1 }
+        if to == i + 1 { out.push("$$") } else { out.push(lookup(vars, slice_text(text, i + 1, to)) ?? "") }
+        i = to
+    }
+    out
+}
+
+/// Reads a .env file. `$(…)` stays as it is written, since nothing here is run.
+pub fn read_env(text: str) -> Vec<Pair> {
+    let out: Vec<Pair> = []
+    for line in text.lines() {
+        let l = line.trim()
+        if l.starts_with("export ") { l = slice_text(l, 7, l.len()).trim() }
+        if l.is_empty() || l.starts_with("#") { continue }
+        let eq = 0u64
+        while eq < l.len() && l.byte(eq) != '=' { eq += 1 }
+        if eq == 0 || eq == l.len() { continue }
+        let key = slice_text(l, 0, eq).trim().clone()
+        let v = slice_text(l, eq + 1, l.len()).trim().clone()
+        let literal = false
+        if v.starts_with("'") || v.starts_with("\"") {
+            let q = v.byte(0)
+            literal = q == '\''
+            let to = 1u64
+            while to < v.len() && v.byte(to) != q { to += if v.byte(to) == '\\' && !literal && to + 1 < v.len() { 2 } else { 1 } }
+            v = slice_text(v, 1, if to > v.len() { v.len() } else { to })
+            if !literal { v = v.replace("\\\"", "\"").replace("\\\\", "\\") }
+        } else {
+            for i in 1..v.len() { if v.byte(i) == '#' && (v.byte(i - 1) == ' ' || v.byte(i - 1) == '\t') { v = slice_text(v, 0, i).trim().clone(); break } }
+            if v.starts_with("#") { v = "" }
+        }
+        let value = if literal { v } else { fill_vars(v, out) }
+        out.push(Pair { key, value })
+    }
+    out
+}
+
+priv fn unquote(s: str) -> str {
+    let t = s.trim()
+    if t.len() >= 2 && (t.starts_with("\"") && t.ends_with("\"") || t.starts_with("'") && t.ends_with("'")) { slice_text(t, 1, t.len() - 1) } else { t.clone() }
+}
+
+/// Where a YAML line's key ends, or its length when it has none.
+priv fn yaml_colon(l: str) -> u64 {
+    let q: u8 = 0
+    for i in 0..l.len() {
+        let c = l.byte(i)
+        if q != 0 { if c == q { q = 0 }; continue }
+        if (c == '"' || c == '\'') && i == 0 { q = c; continue }
+        if c == ':' && (i + 1 == l.len() || l.byte(i + 1) == ' ') { return i }
+    }
+    l.len()
+}
+
+priv fn yaml_shut(mut keys: Vec<str>, mut deep: Vec<u64>, mut counts: Vec<u64>) {
+    let _ = keys.pop() catch { _ => return }
+    let _ = deep.pop() catch { _ => return }
+    let _ = counts.pop() catch { _ => return }
+}
+
+/// Reads the part of YAML that settings files use: nested keys, lists, and lists in brackets.
+/// Anchors are left out, except `<<: *name`, which gives the keys of the block called that.
+pub fn read_yaml(text: str) -> Vec<Leaf> {
+    let out: Vec<Leaf> = []
+    // The keys that are open, and how far each is indented.
+    let keys: Vec<str> = []
+    let deep: Vec<u64> = []
+    let marks: Vec<(str, Vec<str>)> = []
+    let counts: Vec<u64> = []
+    for raw in text.lines() {
+        let l = raw.clone()
+        for i in 0..l.len() { if l.byte(i) == '#' && (i == 0 || l.byte(i - 1) == ' ') { l = slice_text(l, 0, i); break } }
+        if l.trim().is_empty() || l.starts_with("---") { continue }
+        let ind = 0u64
+        while ind < l.len() && l.byte(ind) == ' ' { ind += 1 }
+        let rest = slice_text(l, ind, l.len()).trim().clone()
+        loop {
+            let item = rest == "-" || rest.starts_with("- ")
+            // A list may start at the same indent as the key it belongs to.
+            while deep.len() > 0 {
+                let d = deep[deep.len() - 1]
+                let listy = counts[counts.len() - 1] > 0
+                if d > ind || (d == ind && !(item && !listy)) {
+                    if d == ind && item && listy { break }
+                    yaml_shut(mut keys, mut deep, mut counts)
+                } else { break }
+            }
+            if !item { break }
+            let n = 0u64
+            if deep.len() > 0 && deep[deep.len() - 1] == ind && counts[counts.len() - 1] > 0 {
+                n = counts[counts.len() - 1]
+                yaml_shut(mut keys, mut deep, mut counts)
+            }
+            keys.push("$n"); deep.push(ind); counts.push(n + 1)
+            let after = slice_text(rest, 1, rest.len())
+            let pad = 1u64
+            while pad <= after.len() && pad - 1 < after.len() && after.byte(pad - 1) == ' ' { pad += 1 }
+            ind += pad
+            rest = after.trim().clone()
+            if rest.is_empty() { break }
+        }
+        if rest.is_empty() { continue }
+        let at = yaml_colon(rest)
+        if at == rest.len() { out.push(Leaf { path: keys.clone(), value: unquote(rest) }); continue }
+        let key = unquote(slice_text(rest, 0, at))
+        let value = slice_text(rest, at + 1, rest.len()).trim().clone()
+        let path = keys.clone()
+        path.push(key.clone())
+        if key == "<<" && value.starts_with("*") {
+            let want = slice_text(value, 1, value.len())
+            let from: Vec<str> = []
+            for m in marks { if m.0 == want { from = m.1.clone() } }
+            if from.len() > 0 {
+                let more: Vec<Leaf> = []
+                for x in out { if x.path.len() > from.len() && under(x.path, from) {
+                    let to = keys.clone()
+                    for i in from.len()..x.path.len() { to.push(x.path[i].clone()) }
+                    more.push(Leaf { path: to, value: x.value.clone() })
+                } }
+                for m in more { out.push(m.clone()) }
+            }
+            continue
+        }
+        if value.starts_with("&") {
+            let to = 1u64
+            while to < value.len() && value.byte(to) != ' ' { to += 1 }
+            marks.push((slice_text(value, 1, to), path.clone()))
+            value = slice_text(value, to, value.len()).trim().clone()
+        }
+        if value.is_empty() { keys.push(key); deep.push(ind); counts.push(0); continue }
+        if value.starts_with("[") && value.ends_with("]") {
+            let n = 0u64
+            for part in slice_text(value, 1, value.len() - 1).split(",") {
+                let p = path.clone()
+                p.push("$n")
+                n += 1
+                out.push(Leaf { path: p, value: unquote(part) })
+            }
+            continue
+        }
+        out.push(Leaf { path, value: unquote(value) })
+    }
+    out
+}
+
+priv fn under(path: Vec<str>, top: Vec<str>) -> bool {
+    if path.len() < top.len() { return false }
+    for i in 0..top.len() { if path[i] != top[i] { return false } }
+    true
+}
+
+/// The last value at this place, since a later one replaces an earlier one.
+priv fn leaf(y: Vec<Leaf>, path: Vec<str>) -> str {
+    let i = y.len()
+    while i > 0 { i -= 1; if y[i].path == path { return y[i].value.clone() } }
+    ""
+}
+
+// ---- addresses
+
+priv fn hex_digit(c: u8) -> u64 { if c >= '0' && c <= '9' { (c - '0').to_u64() } else if c >= 'a' && c <= 'f' { (c - 'a').to_u64() + 10 } else if c >= 'A' && c <= 'F' { (c - 'A').to_u64() + 10 } else { 16 } }
+
+priv fn percent(s: str) -> str {
+    let out: Vec<u8> = []
+    let i = 0u64
+    while i < s.len() {
+        if s.byte(i) == '%' && i + 2 < s.len() && hex_digit(s.byte(i + 1)) < 16 && hex_digit(s.byte(i + 2)) < 16 { out.push((hex_digit(s.byte(i + 1)) * 16 + hex_digit(s.byte(i + 2))).to_u8()); i += 3 }
+        else { out.push(s.byte(i)); i += 1 }
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+priv fn find_byte(s: str, c: u8, from: u64) -> u64 { let i = from; while i < s.len() && s.byte(i) != c { i += 1 }; i }
+
+/// Reads a database URL. `dir` is where a relative SQLite path starts.
+pub fn read_db_url(url: str, dir: str) -> Option<ProjectDb> {
+    let u = url.trim().clone()
+    if u.starts_with("jdbc:") { u = slice_text(u, 5, u.len()) }
+    let colon = find_byte(u, ':', 0)
+    if colon == u.len() { return .None }
+    let scheme = std.text.ascii_lower_str(slice_text(u, 0, colon))
+    // SQLAlchemy names its driver, as in postgresql+psycopg.
+    scheme = slice_text(scheme, 0, find_byte(scheme, '+', 0))
+    let rest = slice_text(u, colon + 1, u.len())
+    if scheme == "sqlite" || scheme == "sqlite3" || scheme == "file" {
+        let path = slice_text(rest, 0, find_byte(rest, '?', 0))
+        // sqlite:///x is relative, and sqlite:////x isn't.
+        if path.starts_with("///") && scheme != "file" { path = slice_text(path, 3, path.len()) }
+        else if path.starts_with("//") { path = slice_text(path, 2, path.len()) }
+        if path.is_empty() || path.contains(":memory:") { return .None }
+        if path.starts_with("./") { path = slice_text(path, 2, path.len()) }
+        return .Some(ProjectDb { profile: Profile { engine: .Sqlite, path: if path.starts_with("/") { path } else { std.path.join(dir, path) } } })
+    }
+    let engine: Engine = match scheme { "postgres" => .Postgres, "postgresql" => .Postgres, "postgis" => .Postgres, "mysql" => .Mysql, "mysql2" => .Mysql, "mariadb" => .Mysql, _ => return .None }
+    if !rest.starts_with("//") { return .None }
+    let q = find_byte(rest, '?', 2)
+    let main = slice_text(rest, 2, q)
+    let query = if q < rest.len() { slice_text(rest, q + 1, rest.len()) } else { "" }
+    let slash = find_byte(main, '/', 0)
+    let place = slice_text(main, 0, slash)
+    let p = Profile { engine, host: "", database: if slash < main.len() { percent(slice_text(main, slash + 1, main.len())) } else { "" } }
+    let password = ""
+    // A password may hold an @ that nobody escaped, so the last one counts.
+    let at = place.len()
+    for i in 0..place.len() { if place.byte(i) == '@' { at = i } }
+    if at < place.len() {
+        let who = slice_text(place, 0, at)
+        let c = find_byte(who, ':', 0)
+        p.user = percent(slice_text(who, 0, c))
+        if c < who.len() { password = percent(slice_text(who, c + 1, who.len())) }
+        place = slice_text(place, at + 1, place.len())
+    }
+    // Several hosts mean a cluster. The first will do.
+    place = slice_text(place, 0, find_byte(place, ',', 0))
+    if place.starts_with("[") { return .None }
+    let c = find_byte(place, ':', 0)
+    p.host = slice_text(place, 0, c)
+    if c < place.len() { p.port = slice_text(place, c + 1, place.len()) }
+    for part in query.split("&") {
+        let e = find_byte(part, '=', 0)
+        if e == part.len() { continue }
+        let k = std.text.ascii_lower_str(slice_text(part, 0, e))
+        let v = percent(slice_text(part, e + 1, part.len()))
+        match k {
+            "sslmode" => p.tls = tls_word(v)
+            "ssl-mode" => p.tls = tls_word(v)
+            "ssl" => p.tls = v == "true" || v == "1"
+            "user" => p.user = v
+            "password" => password = v
+            _ => {}
+        }
+    }
+    if p.host.is_empty() || p.host.contains("$$") || p.host.starts_with("/") || p.host.contains("%") { return .None }
+    .Some(ProjectDb { profile: p, password })
+}
+
+priv fn tls_word(v: str) -> bool { let w = std.text.ascii_lower_str(v); w == "require" || w == "required" || w.starts_with("verify") || w == "true" }
+
+/// The engine a framework's or an image's name stands for.
+priv fn engine_of(name: str) -> Option<Engine> {
+    let n = std.text.ascii_lower_str(name)
+    if n.contains("sqlite") { return .Some(.Sqlite) }
+    if n.contains("postg") || n == "pgsql" || n.contains("timescale") || n.contains("pgvector") { return .Some(.Postgres) }
+    if n.contains("mysql") || n.contains("mariadb") || n.contains("percona") { return .Some(.Mysql) }
+    .None
+}
+
+/// The databases in a set of variables: URLs, and groups such as DB_HOST with DB_PASSWORD.
+pub fn from_vars(vars: Vec<Pair>, file: str, dir: str) -> Vec<ProjectDb> {
+    let out: Vec<ProjectDb> = []
+    let seen: Vec<str> = []
+    for v in vars {
+        if seen.contains(v.key) { continue }
+        seen.push(v.key.clone())
+        let value = lookup(vars, v.key) ?? ""
+        // "file:" is only a database when the name says so.
+        if value.starts_with("file:") && !(v.key.contains("DATABASE") || v.key.contains("DB")) { continue }
+        if read_db_url(value, dir) is .Some(f) { out.push(ProjectDb { from: "$file, ${v.key}", ..f.clone() }) }
+    }
+    for pre in ["DB_", "DATABASE_", "PG", "POSTGRES_", "MYSQL_", "MARIADB_"] {
+        let host = first_var(vars, pre, ["HOST", "SERVER", "HOSTNAME"])
+        let user = first_var(vars, pre, ["USERNAME", "USER"])
+        let base = first_var(vars, pre, ["DATABASE", "NAME", "DB"])
+        let kind = first_var(vars, pre, ["CONNECTION", "ENGINE", "DRIVER", "TYPE", "CLIENT", "DIALECT"])
+        let named = if pre == "PG" || pre == "POSTGRES_" { Option<Engine>.Some(.Postgres) } else if pre == "MYSQL_" || pre == "MARIADB_" { Option<Engine>.Some(.Mysql) } else { engine_of(kind) }
+        let port = first_var(vars, pre, ["PORT"])
+        if named is .None { named = if port == "3306" { Option<Engine>.Some(.Mysql) } else if port == "5432" { Option<Engine>.Some(.Postgres) } else { Option<Engine>.None } }
+        let .Some(engine) = named else { continue }
+        if engine is .Sqlite {
+            if base.is_empty() || base == ":memory:" { continue }
+            out.push(ProjectDb { profile: Profile { engine, path: if base.starts_with("/") { base } else { std.path.join(dir, base) } }, from: "$file, ${pre}*" })
+            continue
+        }
+        // Without a host these are what a container starts with, which Compose tells more about.
+        if host.is_empty() || host.starts_with("/") || (user.is_empty() && base.is_empty()) { continue }
+        out.push(ProjectDb { profile: Profile { engine, host, port, user, database: base }, password: first_var(vars, pre, ["PASSWORD", "PASS", "PWD"]), from: "$file, ${pre}*" })
+    }
+    out
+}
+
+priv fn first_var(vars: Vec<Pair>, pre: str, names: Vec<str>) -> str {
+    for n in names { if lookup(vars, "$pre$n") is .Some(v) { if !v.is_empty() { return v } } }
+    ""
+}
+
+/// A database container, and how this Mac reaches it.
+pub struct Service { pub name: str, pub engine: Engine, pub port: str, pub vars: Vec<Pair> }
+
+/// The database services of a Compose file. `port` is the one on this Mac, or "" when none is open.
+pub fn read_compose(text: str, vars: Vec<Pair>) -> Vec<Service> {
+    let y = read_yaml(text)
+    let out: Vec<Service> = []
+    let names: Vec<str> = []
+    for l in y { if l.path.len() > 2 && l.path[0] == "services" && !names.contains(l.path[1]) { names.push(l.path[1].clone()) } }
+    for n in names {
+        let image = fill_vars(leaf(y, ["services", n.clone(), "image"]), vars)
+        // The image's own name, without its registry and version.
+        let from = 0u64
+        for i in 0..image.len() { if image.byte(i) == '/' { from = i + 1 } }
+        let .Some(engine) = engine_of(slice_text(image, if from > 0 && image.contains("timescale") { 0 } else { from }, image.len())) else { continue }
+        // Tools for a database have its name in theirs.
+        let short = slice_text(image, from, image.len())
+        if engine is .Sqlite || short.contains("exporter") || short.contains("admin") || short.contains("backup") || short.contains("rest") { continue }
+        let inside = "${engine.default_port()}"
+        let port = ""
+        let own: Vec<Pair> = []
+        let top: Vec<str> = ["services", n.clone()]
+        for l in y {
+            if l.path.len() < 4 || !under(l.path, top) { continue }
+            let v = fill_vars(l.value, vars)
+            if l.path[2] == "environment" {
+                let e = find_byte(v, '=', 0)
+                let listed = l.path[3].byte(0) >= '0' && l.path[3].byte(0) <= '9'
+                if !listed { own.push(Pair { key: l.path[3].clone(), value: v.clone() }) }
+                else if e < v.len() { own.push(Pair { key: slice_text(v, 0, e), value: slice_text(v, e + 1, v.len()) }) }
+                else { own.push(Pair { key: v.clone(), value: lookup(vars, v) ?? "" }) }
+            }
+            if l.path[2] == "ports" && l.path.len() == 4 {
+                let bits = slice_text(v, 0, find_byte(v, '/', 0)).split(":")
+                if bits.len() >= 2 && bits[bits.len() - 1] == inside { port = bits[bits.len() - 2].clone() }
+            }
+            if l.path[2] == "ports" && l.path.len() == 5 && l.path[4] == "published" {
+                let t: Vec<str> = ["services", n.clone(), "ports", l.path[3].clone(), "target"]
+                if leaf(y, t) == inside { port = v }
+            }
+        }
+        out.push(Service { name: n.clone(), engine, port, vars: own })
+    }
+    out
+}
+
+priv fn from_service(v: Service, file: str) -> ProjectDb {
+    let e = v.vars
+    let p = Profile { engine: v.engine, host: "127.0.0.1", port: v.port.clone() }
+    let password = ""
+    if v.engine is .Postgres {
+        p.user = first_var(e, "POSTGRES_", ["USER"])
+        if p.user.is_empty() { p.user = "postgres" }
+        p.database = first_var(e, "POSTGRES_", ["DB"])
+        if p.database.is_empty() { p.database = p.user.clone() }
+        password = first_var(e, "POSTGRES_", ["PASSWORD"])
+    } else {
+        for pre in ["MYSQL_", "MARIADB_"] {
+            let user = first_var(e, pre, ["USER"])
+            let root = first_var(e, pre, ["ROOT_PASSWORD"])
+            let base = first_var(e, pre, ["DATABASE"])
+            if !base.is_empty() { p.database = base }
+            if !user.is_empty() { p.user = user; password = first_var(e, pre, ["PASSWORD"]) }
+            else if p.user.is_empty() && !root.is_empty() { p.user = "root"; password = root }
+        }
+        if p.user.is_empty() { p.user = "root" }
+    }
+    ProjectDb { profile: p, password, from: "$file, ${v.name}" }
+}
+
+/// Fills in `ENV["X"]` and `ENV.fetch("X") { "default" }` in a Rails setting. Other Ruby gives "".
+priv fn erb(text: str, vars: Vec<Pair>) -> str {
+    let at = 0u64
+    while at + 3 <= text.len() && slice_text(text, at, at + 3) != "<%=" { at = next_char(text, at) }
+    if at + 3 > text.len() { return text.clone() }
+    let quoted: Vec<str> = []
+    let i = at
+    while i < text.len() {
+        let c = text.byte(i)
+        if c == '"' || c == '\'' { let to = find_byte(text, c, i + 1); quoted.push(slice_text(text, i + 1, if to > text.len() { text.len() } else { to })); i = to + 1 } else { i += 1 }
+    }
+    if !text.contains("ENV") || quoted.len() == 0 { return "" }
+    if lookup(vars, quoted[0]) is .Some(v) { return v }
+    if quoted.len() > 1 { quoted[1].clone() } else { "" }
+}
+
+/// The databases in Rails' config/database.yml. `dir` is the app's folder.
+pub fn read_rails(text: str, vars: Vec<Pair>, dir: str) -> Vec<ProjectDb> {
+    let y = read_yaml(text)
+    let out: Vec<ProjectDb> = []
+    let tops: Vec<Vec<str>> = []
+    for l in y { if l.path.len() >= 2 {
+        let top: Vec<str> = []
+        for i in 0..l.path.len() - 1 { top.push(l.path[i].clone()) }
+        if !(top[0] == "default" || top[0] == "test") && !tops.contains(top) { tops.push(top) }
+    } }
+    for top in tops {
+        let name = std.text.join(top, " ")
+        let url = rails_value(y, top, "url", vars)
+        if read_db_url(url, dir) is .Some(f) { out.push(ProjectDb { from: "config/database.yml, $name", ..f.clone() }); continue }
+        let .Some(engine) = engine_of(rails_value(y, top, "adapter", vars)) else { continue }
+        let base = rails_value(y, top, "database", vars)
+        if base.is_empty() { continue }
+        if engine is .Sqlite { out.push(ProjectDb { profile: Profile { engine, path: if base.starts_with("/") { base } else { std.path.join(dir, base) } }, from: "config/database.yml, $name" }); continue }
+        let host = rails_value(y, top, "host", vars)
+        out.push(ProjectDb { profile: Profile { engine, host: if host.is_empty() { "127.0.0.1" } else { host }, port: rails_value(y, top, "port", vars), user: rails_value(y, top, "username", vars), database: base }, password: rails_value(y, top, "password", vars), from: "config/database.yml, $name" })
+    }
+    out
+}
+
+priv fn rails_value(y: Vec<Leaf>, top: Vec<str>, key: str, vars: Vec<Pair>) -> str { let p = top.clone(); p.push(key.clone()); erb(leaf(y, p), vars) }
+
+/// The database in WordPress' wp-config.php.
+pub fn read_wordpress(text: str) -> Option<ProjectDb> {
+    let vars: Vec<Pair> = []
+    for line in text.lines() {
+        let l = line.trim()
+        if !l.starts_with("define") { continue }
+        let bits: Vec<str> = []
+        let i = 0u64
+        while i < l.len() && bits.len() < 2 {
+            let c = l.byte(i)
+            if c == '"' || c == '\'' { let to = i + 1; while to < l.len() && l.byte(to) != c { to += if l.byte(to) == '\\' { 2 } else { 1 } }; bits.push(slice_text(l, i + 1, if to > l.len() { l.len() } else { to }).replace("\\'", "'")); i = to + 1 } else { i += 1 }
+        }
+        if bits.len() == 2 { vars.push(Pair { key: bits[0].clone(), value: bits[1].clone() }) }
+    }
+    let host = lookup(vars, "DB_HOST") ?? ""
+    let base = lookup(vars, "DB_NAME") ?? ""
+    if host.is_empty() || base.is_empty() { return .None }
+    let c = find_byte(host, ':', 0)
+    .Some(ProjectDb { profile: Profile { engine: .Mysql, host: slice_text(host, 0, c), port: if c < host.len() { slice_text(host, c + 1, host.len()) } else { "" }, user: lookup(vars, "DB_USER") ?? "", database: base }, password: lookup(vars, "DB_PASSWORD") ?? "", from: "wp-config.php" })
+}
+
+// ---- looking through a folder
+
+/// A settings file's text, or "" when it isn't an ordinary, small file. Some password managers
+/// put a pipe where .env is, and reading that would ask for a secret or wait forever.
+priv fn small_text(path: str) -> str needs { std.sys.Fs } {
+    try {
+        let real = std.sys.Fs.resolve(path)?
+        let st = std.sys.Fs.stat(real)?
+        if !(st.kind is .File) || st.len > SCAN_FILE { return "" }
+        std.sys.Fs.read_text(real)?
+    } catch { _ => "" }
+}
+
+priv fn is_sqlite(path: str) -> bool needs { std.sys.Fs } {
+    try {
+        if !(std.sys.Fs.stat(path)?.kind is .File) { return false }
+        let fd = std.sys.Fs.open(path, .Read)?
+        let head = std.bytes.Bytes.new()
+        let got = try std.sys.Fs.read_at(fd, 0, 15, mut head)
+        std.sys.Fs.close(move fd)?
+        !got.is_err() && std.text.from_utf8_lossy(head.view_of()) == "SQLite format 3"
+    } catch { _ => false }
+}
+
+priv fn same_place(a: Profile, b: Profile) -> bool {
+    if a.engine != b.engine { return false }
+    if a.engine is .Sqlite { return a.path == b.path }
+    let ha = if a.host == "localhost" { "127.0.0.1" } else { a.host.clone() }
+    let hb = if b.host == "localhost" { "127.0.0.1" } else { b.host.clone() }
+    ha == hb && a.port_or_default() == b.port_or_default() && a.user == b.user && a.database == b.database
+}
+
+/// The saved connection to the same database, if there is one.
+pub fn saved_match(all: Vec<Profile>, p: Profile) -> Option<Profile> {
+    for q in all { if !q.ssh && same_place(q, p) { return .Some(q.clone()) } }
+    .None
+}
+
+/// Settings that say production are opened read-only, unless the person decides otherwise.
+priv fn careful(f: ProjectDb) -> ProjectDb {
+    let w = std.text.ascii_lower_str(f.from)
+    if !w.contains("prod") && !w.contains("live") { return f.clone() }
+    ProjectDb { profile: Profile { read_only: true, color: 3, ..f.profile.clone() }, password: f.password.clone(), from: f.from.clone() }
+}
+
+/// Looks through a project's folder, a few levels deep.
+pub fn scan_project(root: str) -> Scan needs { std.sys.Fs } {
+    let out = Scan {}
+    let kind = try { Option<std.sys.FileKind>.Some(std.sys.Fs.stat(std.sys.Fs.resolve(root)?)?.kind) } catch { _ => .None }
+    if !(kind == .Some(.Dir)) { out.error = "That isn't a folder Vein can open."; return out }
+    let todo: Vec<(str, u64)> = [("", 0)]
+    let done = 0u64
+    let services: Vec<Service> = []
+    let raw: Vec<ProjectDb> = []
+    while done < todo.len() && done < SCAN_DIRS {
+        let (at, depth) = todo[done].clone()
+        done += 1
+        let dir = if at.is_empty() { root.clone() } else { std.path.join(root, at) }
+        let files = std.sys.Fs.list(dir) catch { _ => continue }
+        files.sort_by(|a, b| a.name.cmp(b.name))
+        let pre = if at.is_empty() { "" } else { "$at/" }
+        let env: Vec<Pair> = []
+        for name in [".env", ".env.development", ".env.local", ".env.development.local"] {
+            for f in files { if f.name == name { for v in read_env(small_text(std.path.join(dir, name))) { env.push(v.clone()) } } }
+        }
+        for f in files {
+            let path = std.path.join(dir, f.name)
+            let low = std.text.ascii_lower_str(f.name)
+            if f.kind is .Dir {
+                if depth < SCAN_DEPTH && !f.name.starts_with(".") && !skipped(f.name) { todo.push(("$pre${f.name}", depth + 1)) }
+                continue
+            }
+            if (low == ".env" || low.starts_with(".env.")) && !low.contains("example") && !low.contains("sample") && !low.contains("template") && !low.contains("test") && !low.contains("dist") && !low.contains("vault") {
+                for x in from_vars(read_env(small_text(path)), "$pre${f.name}", dir) {
+                    // Prisma's own file sits in a folder below the one with .env.
+                    if x.profile.engine is .Sqlite && !is_sqlite(x.profile.path) {
+                        let other = std.path.join(std.path.join(dir, "prisma"), slice_text(x.profile.path, if x.profile.path.starts_with(dir) { dir.len() + 1 } else { 0 }, x.profile.path.len()))
+                        if is_sqlite(other) { raw.push(ProjectDb { profile: Profile { path: other, ..x.profile.clone() }, from: x.from.clone() }); continue }
+                    }
+                    raw.push(x.clone())
+                }
+            }
+            if (low.starts_with("docker-compose") || low.starts_with("compose")) && (low.ends_with(".yml") || low.ends_with(".yaml")) {
+                for v in read_compose(small_text(path), env) {
+                    if v.port.is_empty() { out.notes.push("${v.name} in $pre${f.name} has no port open on this Mac.") } else { raw.push(from_service(v, "$pre${f.name}")) }
+                    services.push(v.clone())
+                }
+            }
+            if low == "database.yml" && (at == "config" || at.ends_with("/config")) {
+                let app = if at == "config" { root.clone() } else { std.path.join(root, slice_text(at, 0, at.len() - 7)) }
+                for v in read_env(small_text(std.path.join(app, ".env"))) { env.push(v.clone()) }
+                for x in read_rails(small_text(path), env, app) { raw.push(ProjectDb { from: if at == "config" { x.from.clone() } else { "${slice_text(at, 0, at.len() - 6)}${x.from}" }, ..x.clone() }) }
+            }
+            if low == "wp-config.php" { if read_wordpress(small_text(path)) is .Some(x) { raw.push(ProjectDb { from: "$pre${x.from}", ..x.clone() }) } }
+            if (low.ends_with(".db") || low.ends_with(".sqlite") || low.ends_with(".sqlite3")) && is_sqlite(path) { raw.push(ProjectDb { profile: Profile { engine: .Sqlite, path }, from: "$pre${f.name}" }) }
+        }
+    }
+    if done < todo.len() { out.notes.push("The folder is large, so Vein only looked through part of it.") }
+    let name = stem(if root.ends_with("/") { slice_text(root, 0, root.len() - 1) } else { root })
+    for x in raw {
+        if out.found.len() >= SCAN_FOUND { break }
+        let f = careful(x)
+        if f.profile.engine is .Sqlite && !is_sqlite(f.profile.path) { continue }
+        // Inside Compose a service is reached by its name, which means nothing on this Mac.
+        for v in services { if v.name == f.profile.host && !v.port.is_empty() { f.profile.host = "127.0.0.1"; f.profile.port = v.port.clone() } }
+        if f.profile.host == "host.docker.internal" { f.profile.host = "127.0.0.1" }
+        f.profile.name = if f.profile.engine is .Sqlite { "$name ${stem(f.profile.path)}" } else { name.clone() }
+        let twice = false
+        for i in 0..out.found.len() { if same_place(out.found[i].profile, f.profile) {
+            twice = true
+            if out.found[i].password.is_empty() && !f.password.is_empty() { out.found[i].password = f.password.clone() }
+            if f.profile.read_only { out.found[i].profile.read_only = true }
+        } }
+        if !twice { out.found.push(move f) }
+    }
+    out
+}

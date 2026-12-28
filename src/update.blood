@@ -70,6 +70,27 @@ pub fn update(mut s: State, move m: Msg, mut fx: Vec<Fx>) {
             let given: Option<str> = if s.conns[c].password.is_empty() { .None } else { .Some(s.conns[c].password.clone()) }
             fx.push(.Connect { slot: s.conns[c].slot, gen: s.conns[c].gen, profile: s.conns[c].profile.clone(), password: given, create: false })
         }
+        .OpenProject => { s.overlay = .None; fx.push(.ChooseProject) }
+        .ScanProject(path) => {
+            if s.project.busy { return }
+            s.project = Project { path: path.clone(), busy: true }
+            s.overlay = .Project
+            fx.push(.Send { slot: SLOTS, req: .Scan { path: path.clone() } })
+        }
+        .PickFound(i) => if i < s.project.scan.found.len() {
+            let f = s.project.scan.found[i].clone()
+            if saved_match(s.saved.profiles, f.profile) is .Some(p) {
+                s.overlay = .None
+                // The project's password may never have been stored, so use it for this connection.
+                connect(mut s, p.clone(), if f.password.is_empty() { .None } else { .Some(f.password.clone()) }, false, mut fx)
+                return
+            }
+            let p = Profile { color: if f.profile.color > 0 { f.profile.color } else { s.saved.profiles.len() % COLORS }, ..f.profile.clone() }
+            s.form = Form { profile: move p, password: f.password.clone(), touched: !f.password.is_empty(), found: f.from.clone() }
+            s.overlay = .Form
+            s.focus = .Some(.FormFirst)
+        }
+        .FlipKeep => { s.form.keep = !s.form.keep }
         .OpenFile => { s.overlay = .None; fx.push(.ChooseFile { into: .None }) }
         .Field(f, v) => {
             s.form.note = ""
@@ -1008,7 +1029,7 @@ priv fn save_form(mut s: State, go: bool, mut fx: Vec<Fx>) {
     let found = false
     for i in 0..s.saved.profiles.len() { if s.saved.profiles[i].id == p.id { s.saved.profiles[i] = p.clone(); found = true } }
     if !found { s.saved.profiles.push(p.clone()) }
-    if f.touched && !(p.engine is .Sqlite) { fx.push(.KeepPassword { id: p.id.clone(), password: f.password.clone() }) }
+    if f.touched && !(p.engine is .Sqlite) && (f.found.is_empty() || f.keep) { fx.push(.KeepPassword { id: p.id.clone(), password: f.password.clone() }) }
     fx.push(.Persist)
     s.overlay = .None
     if go {
@@ -1604,6 +1625,11 @@ priv fn on_imported(mut s: State, c: u64, r: Loaded, mut fx: Vec<Fx>) {
 pub fn on_reply(mut s: State, move r: Reply, mut fx: Vec<Fx>) {
     if r.body is .Tested { error } {
         s.form.testing = false; s.form.ok = error.is_empty(); s.form.note = if error.is_empty() { "Connected." } else { error.clone() }
+        return
+    }
+    if r.body is .Scanned { path, scan } {
+        s.project.busy = false
+        if path == s.project.path { s.project.scan = scan.clone() }
         return
     }
     if r.slot == ASK_SLOT { on_asked(mut s, move r, mut fx); return }
