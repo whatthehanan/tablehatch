@@ -66,8 +66,11 @@ Both databases must be of the same kind, and the tables must already exist in th
 
 ![A query in Vein's SQL editor, with its results below](docs/images/query.png)
 
+![A query result with one changed cell and one row marked for deletion, waiting to be committed](docs/images/results.png)
+
 - Highlighting, formatting, and autocomplete that knows your tables, columns and aliases.
 - Run one statement, a selection or everything. Each statement gets its own result.
+- Edit rows right in a result, as in a table. Vein can do that when they come from one table and its primary key is among the columns, even when columns are renamed. Other results have a lock that says why not.
 - Stop a slow query without freezing the window.
 - Vein asks before it runs a `DROP`, a `TRUNCATE`, or a `DELETE` or `UPDATE` without `WHERE`.
 - Rehearse an `UPDATE` or `DELETE`: Vein runs it in a transaction and shows each row before and after. Nothing is kept until you press **Commit**.
@@ -145,6 +148,7 @@ Before you do, know that the client can read every connection saved in Vein unle
 - An SSH tunnel can't ask for a password or a passphrase. Use a key, and connect to the server once in Terminal first, so your Mac knows it.
 - IPv4 only.
 - Only tables with a primary key can be edited.
+- Rows of a query with a join, `GROUP BY`, `DISTINCT` or `WITH` can't be edited, and rows can't be added to a result. After a commit, Vein runs that query again.
 - The Structure view doesn't change primary keys, foreign keys or checks, and doesn't make new tables. Write SQL for those.
 - A query shows its first 5,000 rows.
 - A rehearsal really runs the statement, so its rows stay locked for others until you answer. Vein rolls it back after 10 minutes. Meanwhile you can read but not change anything else on that connection, and on SQLite not read either.

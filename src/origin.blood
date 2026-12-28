@@ -1,0 +1,170 @@
+/// Where the rows of a query come from. Rows of one table, shown with their key, can be edited in
+/// place. Whatever Vein isn't sure of stays read-only, since a wrong guess would change the wrong row.
+namespace vein
+
+/// One thing in a SELECT list.
+pub enum Pick { Star, Col(str), Other }
+
+/// What a SELECT reads from, as far as its text says. `why` is set when its rows can't be edited.
+pub struct Source {
+    pub schema: str = ""
+    pub table: str = ""
+    pub picks: Vec<Pick> = []
+    pub why: str = ""
+}
+
+/// The table behind a result, and which of its columns each result column is, or "" for none.
+pub struct Origin {
+    pub info: TableInfo = TableInfo {}
+    pub bases: Vec<str> = []
+    pub why: str = ""
+}
+
+priv const NOT_ONE: str = "Only rows from one table can be edited here."
+priv const NOT_ROWS: str = "Each row here stands for several, so it can't be edited."
+priv const NOT_SURE: str = "Vein can't tell which rows these are, so they can't be edited."
+
+/// Names that are values of their own unless they are quoted.
+priv const VALUES: str = " user current_user session_user system_user current_role current_catalog current_schema current_date current_time current_timestamp localtime localtimestamp utc_date utc_time utc_timestamp null true false default rowid oid "
+
+/// True when a table's name still means the same after this statement.
+pub fn keeps_names(sql: str, engine: Engine) -> bool {
+    if !" select insert update delete replace values table show describe desc explain ".contains(" ${first_word(sql, engine)} ") { return false }
+    // SELECT INTO makes a table on PostgreSQL, and set_config can change the search path.
+    let ins = first_word(sql, engine) == "insert" || first_word(sql, engine) == "replace"
+    for p in parts_of(sql, engine) { if p.low == "set_config" || (p.low == "into" && !ins) { return false } }
+    true
+}
+
+/// Reads a SELECT. It has to be plain: one table, no grouping, nothing combined.
+pub fn read_source(sql: str, engine: Engine) -> Source {
+    let s = Source {}
+    let p = parts_of(sql, engine)
+    if low_at(p, 0) != "select" { s.why = NOT_SURE; return s }
+    for i in 1..p.len() {
+        let w = low_at(p, i)
+        if p[i].depth != 0 || p[i].kind is .Ident | .Text { continue }
+        if w == "union" || w == "intersect" || w == "except" || w == "join" { s.why = NOT_ONE; return s }
+        if w == "distinct" || w == "distinctrow" || w == "group" || w == "having" { s.why = NOT_ROWS; return s }
+        if w == "into" || w == "for" || w == "lock" || w == "window" || w == "procedure" { s.why = NOT_SURE; return s }
+    }
+    let from = 1u64
+    while from < p.len() && low_at(p, from) != "from" { from += 1 }
+    if from >= p.len() { s.why = NOT_SURE; return s }
+    let i = from + 1
+    if engine is .Postgres && low_at(p, i) == "only" { i += 1 }
+    if !is_name(p, i) { s.why = if i < p.len() && p[i].text == "(" { NOT_ONE } else { NOT_SURE }; return s }
+    s.table = known_name(p[i], engine)
+    i += 1
+    if i + 1 < p.len() && p[i].text == "." {
+        if !is_name(p, i + 1) { s.why = NOT_SURE; return s }
+        s.schema = std.mem.replace(mut s.table, known_name(p[i + 1], engine))
+        i += 2
+    }
+    // What a column can be written after, as in o.id.
+    let call = s.table.clone()
+    let renamed = false
+    if low_at(p, i) == "as" { i += 1 }
+    if is_name(p, i) { call = known_name(p[i], engine); renamed = true; i += 1 }
+    if i < p.len() {
+        let w = low_at(p, i)
+        if w == "," { s.why = NOT_ONE; return s }
+        if !(w == "where" || w == "order" || w == "limit" || w == "offset" || w == "fetch" || w == ";") { s.why = NOT_SURE; return s }
+    }
+    // A second statement would make the text say something else than the rows.
+    for k in i..p.len() { if low_at(p, k) == ";" && k + 1 < p.len() { s.why = NOT_SURE; return s } }
+    let at = 1u64
+    while at < from {
+        let end = at
+        while end < from && !(p[end].depth == 0 && p[end].text == ",") { end += 1 }
+        s.picks.push(read_pick(p, at, end, call, if renamed { "" } else { s.schema }, engine))
+        at = end + 1
+    }
+    s
+}
+
+priv fn alike(a: str, b: str, engine: Engine) -> bool { a == b || (!(engine is .Postgres) && std.text.ascii_lower_str(a) == std.text.ascii_lower_str(b)) }
+
+priv fn read_pick(p: Vec<Part>, from: u64, to: u64, call: str, schema: str, engine: Engine) -> Pick {
+    let i = from
+    // The table's name in front, and the schema's in front of that.
+    if i + 3 < to && p[i + 1].text == "." && p[i + 3].text == "." {
+        if schema.is_empty() || !is_name(p, i) || !alike(known_name(p[i], engine), schema, engine) { return .Other }
+        i += 2
+    }
+    let qualified = i + 2 < to && p[i + 1].text == "."
+    if qualified {
+        if !is_name(p, i) || !alike(known_name(p[i], engine), call, engine) { return .Other }
+        i += 2
+    }
+    if i >= to || p[i].depth != 0 { return .Other }
+    if p[i].text == "*" { return if i + 1 == to { .Star } else { .Other } }
+    if !(p[i].kind is .Word | .Ident | .Keyword) { return .Other }
+    if !qualified && !(p[i].kind is .Ident) && VALUES.contains(" ${p[i].low} ") { return .Other }
+    // Then at most another name for it.
+    let rest = to - i - 1
+    let plain = rest == 0 || (rest == 1 && p[i + 1].kind is .Word | .Ident) || (rest == 2 && p[i + 1].low == "as")
+    if plain { .Col(known_name(p[i], engine)) } else { .Other }
+}
+
+/// Which column of the table each result column is. Fails when the two don't fit together.
+pub fn match_bases(s: Source, info: TableInfo, cols: Vec<Column>, engine: Engine) -> Origin {
+    let o = Origin { info: info.clone() }
+    for k in s.picks {
+        match k {
+            .Star => for c in info.columns {
+                if c.extra.contains("invisible") { continue }
+                let i = o.bases.len()
+                if i >= cols.len() || cols[i].name != c.name { return Origin { why: NOT_SURE } }
+                o.bases.push(c.name.clone())
+            }
+            .Col(name) => {
+                let found = ""
+                for c in info.columns { if alike(c.name, name, engine) { found = c.name.clone() } }
+                o.bases.push(move found)
+            }
+            .Other => o.bases.push("")
+        }
+    }
+    if o.bases.len() != cols.len() { return Origin { why: NOT_SURE } }
+    // A column shown twice is edited where it comes first.
+    for i in 0..o.bases.len() { for k in 0..i { if !o.bases[i].is_empty() && o.bases[k] == o.bases[i] { o.bases[i] = "" } } }
+    for c in info.columns { if c.pk && !o.bases.contains(c.name) { return Origin { why: "Add ${c.name} to the SELECT to edit these rows. It is part of the key of ${info.name}." } } }
+    o
+}
+
+/// Looks up the table a query names, the way the server reads that name.
+pub fn find_table(mut s: Session, schema: str, table: str) -> TableInfo needs { DbSys } fails { DbError } {
+    let e = s.engine
+    let t = quote_text(table, e)
+    let sc = schema.clone()
+    let name = table.clone()
+    let refused = DbError { message: "Only rows of an ordinary table can be edited here." }
+    match e {
+        .Sqlite => {
+            if !(sc.is_empty() || std.text.ascii_lower_str(sc) == "main") { fail refused }
+            // A temporary table hides one with the same name.
+            if sc.is_empty() && first_cell(mut s, "select count(*) from sqlite_temp_master where name = $t collate nocase") != "0" { fail refused }
+            let r = must(mut s, "select name from sqlite_master where type = 'table' and name = $t collate nocase and lower(sql) not like 'create virtual%'")?
+            if r.rows.len() != 1 { fail refused }
+            name = r.cell(0, 0)
+            sc = "main"
+        }
+        .Mysql => {
+            if sc.is_empty() { sc = first_cell(mut s, "select database()") }
+            let made = must(mut s, "show create table ${table_ref(sc, name, e)}")?
+            if !made.cell(0, 1).starts_with("CREATE TABLE") { fail refused }
+        }
+        .Postgres => {
+            let r = must(mut s, "select n.nspname, c.relname from pg_class c join pg_namespace n on n.oid = c.relnamespace where c.relkind in ('r', 'p') and c.oid = to_regclass(${quote_text(table_ref(sc, name, e), e)})")?
+            if r.rows.len() != 1 { fail refused }
+            sc = r.cell(0, 0)
+            name = r.cell(0, 1)
+        }
+    }
+    let info = describe(mut s, sc, name)?
+    let keyed = false
+    for c in info.columns { if c.pk { keyed = true } }
+    if !keyed { fail DbError { message: "$name has no primary key, so its rows can't be edited safely." } }
+    info
+}
