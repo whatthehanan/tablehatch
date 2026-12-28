@@ -156,14 +156,84 @@ test "ask: through curl, to a stand-in provider" {
             let p = Profile { id: "a", name: "Shop", engine: .Sqlite, path: std.path.join(dir.path(), "t.db") }
             let made = try { make_items(p)?; "" } catch { e => e.message.clone() }
             let j = AskJob { base, key: "test-key-1", profile: p, question: "none of the items moved html", ..job(.Read) }
+            let home = std.path.join(dir.path(), "home")
+            let vars = try { Option<std.sys.EnvMap>.Some(std.sys.EnvMap.from([("VEIN_HOME", home.clone())])?) } catch { _ => Option<std.sys.EnvMap>.None }
+            let answer = AskTurn {}
+            let change = AskTurn {}
+            let left = 0u64
+            if move vars is .Some(e) {
+                provide { std.sys.Env.Fixed(move e) } {
+                    answer = ask_live(AskJob { question: "cities", ..j.clone() }, false)
+                    change = ask_live(AskJob { question: "they moved", profile: Profile { ai: .Propose, ..j.profile.clone() }, ..j.clone() }, false)
+                    left = waiting_proposals(0).len()
+                }
+            }
             let broken = ask_live(j, false)
             let wrong = ask_live(AskJob { key: "other", ..j.clone() }, false)
             let from = std.sys.Clock.now()
             let slow = ask_live(AskJob { question: "slow", ..j.clone() }, true)
             let took = std.sys.Clock.now() - from
             dir.close()?
+            assert answer.error == "" && answer.steps.len() == 4 && answer.answer.starts_with("Your customers") && answer.sql.starts_with("select city")
+            assert change.error == "" && change.proposal.len() == 16 && left == 1
             assert made == "" && broken.error.contains("502") && wrong.error.contains("didn't accept the key")
             assert slow.error == "Stopped." && took < 5_000_000_000
+        }
+    }
+}
+
+/// One session serves the whole conversation, so a failed query must not spoil what follows.
+priv fn after_mistake(p: Profile, pw: str) -> str needs { DbSys, std.sys.Env } {
+    try {
+        let s = session_open(Profile { read_only: true, ..p.clone() }, pw, false)?
+        defer session_close(move s)
+        ask_limits(mut s)
+        let j = AskJob { profile: p.clone(), password: pw.clone(), ..job(.Read) }
+        let a = McpArgs { max_rows: 2 }
+        a.sql = "select no_such_column from no_such_table"
+        expect((try ask_act(mut s, j, "run_query", a)).is_err(), "failing")?
+        // A server with a row limit left over from the last query would cut these lists.
+        let many = "select 1 n union all select 2 union all select 3 union all select 4 union all select 5"
+        a.sql = many.clone()
+        expect(ask_act(mut s, j, "run_query", a)?.contains("\"truncated\":true"), "limiting")?
+        expect(s.run(many, 100).rows.len() == 5, "lifting the limit")?
+        let _ = ask_act(mut s, j, "list_tables", McpArgs {})?
+        a.sql = "delete from no_such_table"
+        expect((try ask_act(mut s, j, "run_query", a)).is_err(), "refusing a write")?
+        a.sql = "select 7 as seven"
+        expect(ask_act(mut s, j, "run_query", a)?.contains("[[7]]"), "going on")?
+        ""
+    } catch { e => e.message.clone() }
+}
+
+test "ask: a query that fails doesn't end the conversation" {
+    provide { McpTestSys } {
+        let dir = std.r#test.TempDir.with_prefix("vein-after")?
+        let home = dir.path().clone()
+        let cases: Vec<(Profile, str)> = []
+        if mysql_profile() is .Some((p, pw)) { cases.push((p.clone(), pw.clone())) }
+        if pg_profile() is .Some((p, pw)) { cases.push((p.clone(), pw.clone())) }
+        let bad = try {
+            let vars = std.sys.EnvMap.from([("VEIN_HOME", home.clone())])?
+            let said = ""
+            provide { std.sys.Env.Fixed(move vars) } { for (p, pw) in cases { said.push(after_mistake(p, pw)) } }
+            said
+        } catch { _ => "bad variables" }
+        dir.close()?
+        assert bad == ""
+    }
+}
+
+test "ask: curl says so when nobody answers, and carries a long question whole" {
+    provide { DbSys, std.sys.Env.Snapshot } {
+        let gone = ai_http("http://127.0.0.1:1/models", "k", "", || false)
+        assert gone.error.starts_with("Couldn't reach the AI provider. curl: (7)") && !gone.error.contains("000")
+        if std.sys.Env.var("VEIN_TEST_AI") is .Some(base) {
+            let long = "é\"\\\n\t€ "
+            while long.len() < 2_000_000 { long.push(long.clone()) }
+            let r = ai_http("$base/echo", "", "{\"messages\":[{\"role\":\"user\",\"content\":${json_str(long)}}]}", || false)
+            let sum = if (try std.json.Doc.parse(r.text)) is .Ok(d) { if d.root().get("content") is .Some(c) { c.as_str() ?? "" } else { "" } } else { "" }
+            assert r.error == "" && sum == long
         }
     }
 }

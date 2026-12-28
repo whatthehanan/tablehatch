@@ -14,9 +14,10 @@ class H(BaseHTTPRequestHandler):
     def do_GET(s):
         if s.ok(): s.out(200,{"data":[{"id":"small-model"},{"id":"big-model"}]})
     def do_POST(s):
-        d=json.loads(s.rfile.read(int(s.headers["Content-Length"])));
+        d=json.loads(s.rfile.read(int(s.headers["Content-Length"])))
         if log: log.write(json.dumps(d)+"\n"); log.flush()
         if not s.ok(): return
+        if s.path=="/echo": return s.out(200,{"content":d["messages"][0]["content"]})
         q=[m for m in d["messages"] if m["role"]=="user"][-1]["content"]; k=len([m for m in d["messages"][[i for i,m in enumerate(d["messages"]) if m["role"]=="user"][-1]:] if m["role"]=="tool"])
         if "slow" in q: time.sleep(20)
         if "html" in q: return s.out(502,"<html>Bad gateway</html>",True)

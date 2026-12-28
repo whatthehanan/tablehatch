@@ -317,7 +317,12 @@ priv fn ask_act(mut s: Session, j: AskJob, tool: str, a: McpArgs) -> str needs {
         if !why.is_empty() { fail DbError { message: why } }
         mcp_log(j.profile, "ask", a.sql)?
     }
-    mcp_serve(mut s, j.profile, tool, a)?
+    let got = try mcp_serve(mut s, j.profile, tool, a)
+    // The next tool uses this session too. A query that failed leaves its transaction open, which
+    // PostgreSQL would answer everything else with, and MySQL keeps the row limit.
+    if !(s.engine is .Sqlite) { let _ = s.run("ROLLBACK", 1) }
+    if s.engine is .Mysql { let _ = s.run("SET SESSION sql_select_limit = DEFAULT", 1) }
+    match move got { .Ok(t) => t, .Err(e) => fail DbError { message: e.message.clone() } }
 }
 
 /// A server gives up on a slow query by itself. Stop ends one on SQLite.
