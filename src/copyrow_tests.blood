@@ -1,0 +1,188 @@
+/// Copying rows between two databases of the same kind, on every engine there is a server for.
+namespace vein
+
+priv fn build(p: Profile, pw: str, sqls: Vec<str>) needs { DbSys } fails { DbError } {
+    let s = session_open(p, pw, true)?
+    defer session_close(move s)
+    for q in sqls { let _ = must(mut s, q)? }
+}
+
+priv fn look(p: Profile, pw: str, sql: str) -> str needs { DbSys } fails { DbError } {
+    let s = session_open(p, pw, false)?
+    defer session_close(move s)
+    let r = must(mut s, sql)?
+    std.text.join([ std.text.join([ (c ?? "NULL").clone() for c in row ], ",") for row in r.rows ], ";")
+}
+
+/// A shop with a composite key, a tree, a circle and values that are hard to carry over.
+priv fn copy_shop(e: Engine) -> Vec<str> {
+    let id = match e { .Sqlite => "integer primary key", .Mysql => "int auto_increment primary key", .Postgres => "serial primary key" }
+    let bytes = match e { .Postgres => "bytea", _ => "blob" }
+    let big = match e { .Mysql => " engine=innodb", _ => "" }
+    [
+        "create table countries (code char(2) primary key, title varchar(40))$big"
+        "create table customers (id $id, name varchar(60) not null, email varchar(24) not null unique, born date, country char(2), boss int, foreign key (country) references countries (code), foreign key (boss) references customers (id))$big"
+        "create table stock (shop int, item int, title varchar(40), primary key (shop, item))$big"
+        "create table orders (id $id, customer_id int not null, shop int, item int, note text, data $bytes, price decimal(20,6), made timestamp null, foreign key (customer_id) references customers (id), foreign key (shop, item) references stock (shop, item))$big"
+    ]
+}
+
+priv fn copy_goods(e: Engine) -> Vec<str> {
+    let bytes = match e { .Postgres => "'\\x00ff27'", _ => "x'00ff27'" }
+    let slash = match e { .Mysql => "\\\\", _ => "\\" }
+    [
+        "insert into countries values ('nl', 'Netherlands'), ('de', 'Germany')"
+        "insert into customers values (1, 'Top', 'top@real.test', '1980-02-03', 'nl', null), (5, 'Zoë O''Hara', 'zoe@real.test', '1990-05-06', 'de', 1), (6, 'Other', 'other@real.test', null, null, null)"
+        "insert into stock values (1, 2, 'Lamp'), (2, 1, 'Wrong')"
+        "insert into orders values (70, 5, 1, 2, 'it''s ${slash}n \"é\" 💡', $bytes, 12345678901234.123456, '2024-07-01 12:30:00'), (71, 6, null, null, null, null, 1, null)"
+    ]
+}
+
+priv fn copy_case(a: Profile, b: Profile, pw: str) -> str needs { DbSys } {
+    let e = a.engine
+    try {
+        build(a, pw, copy_shop(e))?
+        build(a, pw, copy_goods(e))?
+        build(b, pw, copy_shop(e))?
+        // Germany is there under another title, and a column is missing.
+        build(b, pw, ["insert into countries values ('de', 'Deutschland')", "alter table stock drop column title"])?
+        let schema = match e { .Sqlite => "main", .Mysql => a.database.clone(), .Postgres => "public" }
+        let j = CopyJob { from: a.clone(), from_password: pw.clone(), to: b.clone(), to_password: pw.clone(), schema, table: "orders", picks: ["id = 70"] }
+        let p = plan_copy(j)
+        expect(p.error == "", "planning: ${p.error}")?
+        let said = std.text.join([ "${p.tables[r.table].name} ${r.already}" for r in p.rows ], "|")
+        expect(p.count(.None, .New) == 5 && p.count(.None, .Other) == 1 && p.count(.None, .Same) == 0 && !p.circle, "counting $said")?
+        expect(p.notes.len() == 1 && p.notes[0].contains("no title in stock"), "noting ${std.text.join(p.notes, "|")}")?
+        expect(look(b, pw, "select count(*) from customers")? == "0", "planning without writing")?
+        // The target must not be written when it is read-only.
+        expect(run_copy(CopyJob { to: Profile { read_only: true, ..b.clone() }, ..j.clone() }, p) != "", "refusing read-only")?
+        let bad = run_copy(j, p)
+        expect(bad == "", "copying: $bad")?
+        let order = "select id, customer_id, shop, item, note, data, price, made from orders"
+        let got = look(b, pw, order)?
+        expect(got == look(a, pw, "$order where id = 70")?, "same order: $got")?
+        expect(look(b, pw, "select title from countries order by code")? == "Deutschland;Netherlands", "keeping what was there")?
+        let people = look(b, pw, "select id, name, email, born, country, boss from customers order by id")?
+        expect(!people.contains("real.test") && !people.contains("Hara") && !people.contains("1990") && people.contains("@example.com") && people.contains(",de,1"), "hiding: $people")?
+        // The people were hidden, which must not make them count as different.
+        let again = plan_copy(j)
+        expect(again.error == "" && again.count(.None, .New) == 0 && again.rows.len() == 1, "copying twice")?
+        // An id that was given must not come up again.
+        build(b, pw, ["insert into customers (name, email) values ('New', 'new')"])?
+        // Shown as they are when asked, two rows that share nothing.
+        let two = CopyJob { table: "orders", picks: ["id = 71", "id = 70"], ..j.clone() }
+        let q = plan_copy(two)
+        expect(q.error == "" && q.count(.None, .New) == 1 || q.count(.None, .New) == 2, "two rows ${q.error}")?
+        // A row that breaks a rule on the other side leaves nothing behind.
+        build(b, pw, ["delete from orders", "delete from customers where boss is not null", "delete from stock", "insert into customers (id, name, email) values (900, 'x', 'zoe@real.test')"])?
+        let clash = plan_copy(j)
+        for t in 0..clash.tables.len() { for c in 0..clash.tables[t].cols.len() { clash.tables[t].cols[c].hide = false } }
+        expect(clash.count(.None, .New) == 3, "planning a clash")?
+        let why = run_copy(j, clash)
+        expect(why.starts_with("customers: "), "explaining: $why")?
+        expect(look(b, pw, "select (select count(*) from stock), (select count(*) from orders)")? == "0,0", "undoing")?
+        expect(plan_copy(CopyJob { picks: ["id = 7000"], ..j.clone() }).error.contains("no longer"), "a row that went")?
+        build(b, pw, ["drop table orders"])?
+        expect(plan_copy(j).error.contains("no table called orders"), "a missing table")?
+        ""
+    } catch { e => e.message.clone() }
+}
+
+/// Runs `copy_case` with two databases on a server, and removes them.
+priv fn on_server(p: Profile, pw: str) -> str needs { DbSys } {
+    let a = Profile { id: "a", name: "Staging", database: "vein_copy_a", ..p.clone() }
+    let b = Profile { id: "b", name: "Local", database: "vein_copy_b", ..p.clone() }
+    let drop: Vec<str> = ["drop database if exists vein_copy_a", "drop database if exists vein_copy_b"]
+    let said = try {
+        build(p, pw, drop)?
+        build(p, pw, ["create database vein_copy_a", "create database vein_copy_b"])?
+        copy_case(a, b, pw)
+    } catch { e => e.message.clone() }
+    let _ = try build(p, pw, drop)
+    said
+}
+
+test "copy: a row takes what it depends on along" {
+    provide { McpTestSys } {
+        let dir = std.r#test.TempDir.with_prefix("vein-copy")?
+        let at = dir.path().clone()
+        let lite = copy_case(Profile { id: "a", name: "Staging", path: std.path.join(at, "a.db") }, Profile { id: "b", name: "Local", path: std.path.join(at, "b.db") }, "")
+        dir.close()?
+        assert lite == ""
+        if mysql_profile() is .Some((p, pw)) { let said = on_server(p, pw); assert said == "" }
+        if pg_profile() is .Some((p, pw)) { let said = on_server(p, pw); assert said == "" }
+    }
+}
+
+test "copy: rows that refer to each other" {
+    provide { McpTestSys } {
+        let dir = std.r#test.TempDir.with_prefix("vein-circle")?
+        let at = dir.path().clone()
+        let a = Profile { id: "a", name: "A", path: std.path.join(at, "a.db") }
+        let b = Profile { id: "b", name: "B", path: std.path.join(at, "b.db") }
+        let said = try {
+            let make: Vec<str> = ["create table l (id integer primary key, r int references r)", "create table r (id integer primary key, l int references l, me int references r (id))", "create table odd (v, k text primary key)"]
+            build(a, "", make)?
+            build(b, "", make)?
+            build(a, "", ["pragma foreign_keys = off", "insert into l values (1, 1)", "insert into r values (1, 1, 1)", "insert into odd values (x'01', 'b'), ('1', 't'), (1.5, 'r'), (1, 'i')"])?
+            let j = CopyJob { from: a.clone(), to: b.clone(), schema: "main", table: "l", picks: ["id = 1"] }
+            let p = plan_copy(j)
+            expect(p.error == "" && p.circle && p.rows.len() == 2, "planning ${p.error}")?
+            let bad = run_copy(j, p)
+            expect(bad == "", "copying: $bad")?
+            expect(look(b, "", "select l.r, r.l, r.me from l, r")? == "1,1,1", "the circle")?
+            // SQLite keeps a type per value.
+            let odd = CopyJob { table: "odd", picks: ["1 = 1 and k = 'b'", "k = 't'", "k = 'r'", "k = 'i'"], ..j.clone() }
+            let worse = run_copy(odd, plan_copy(odd))
+            expect(worse == "", "odd: $worse")?
+            look(b, "", "select group_concat(typeof(v)) from (select v from odd order by k)")?
+        } catch { e => e.message.clone() }
+        dir.close()?
+        assert said == "blob,integer,real,text"
+    }
+}
+
+test "copy: personal data" {
+    for (t, c) in [("x", "email"), ("x", "homePhone"), ("x", "e_mail_address"), ("customers", "name"), ("x", "LastName"), ("x", "last_name"), ("x", "date_of_birth"), ("x", "ip")] { assert looks_personal(t, c) }
+    for (t, c) in [("products", "name"), ("x", "id"), ("x", "zipped"), ("x", "description"), ("x", "shipped_at"), ("x", "recipe")] { assert !looks_personal(t, c) }
+    let v = Option<str>.Some("zoe@real.test")
+    let email = CopyCol { name: "email", ty: "varchar(255)" }
+    assert made_up(v, email, "1", .Mysql) == made_up(v, email, "1", .Mysql) && made_up(v, email, "1", .Mysql) != made_up(v, email, "2", .Mysql)
+    assert made_up(v, CopyCol { name: "email", ty: "varchar(8)" }, "1", .Mysql).len() == 10
+    assert made_up(.None, email, "1", .Mysql) == "NULL" && made_up(v, CopyCol { name: "x", ty: "date" }, "1", .Mysql) == "NULL"
+    // Whatever the type, the real value never gets through.
+    for ty in ["int", "uuid", "inet", "json", "bytea", "text[]", "bool", "date", "time", "timestamp", "year", "enum('zoe')", "", "nvarchar(0)", "money"] {
+        for nullable in [true, false] { assert !made_up(v, CopyCol { name: "x", ty: ty.clone(), nullable }, "1", .Postgres).contains("zoe") }
+    }
+}
+
+test "copy: asks where to, and only once" {
+    let fx: Vec<Fx> = []
+    let s = State {}
+    let mine = Profile { id: "a", name: "A", engine: .Mysql, host: "h", database: "d", user: "u" }
+    s.saved.profiles = [mine.clone(), Profile { id: "b", name: "B", host: "k", ..mine.clone() }, Profile { id: "c", host: "l", read_only: true, ..mine.clone() }, Profile { id: "d", ..mine.clone() }, Profile { id: "e" }]
+    let to = copy_targets(s.saved.profiles, mine)
+    assert to.len() == 1 && to[0].id == "b"
+    s.overlay = .CopyOut
+    s.copier = Copier { job: CopyJob { from: mine.clone(), table: "t", picks: ["id = 1"] } }
+    update(mut s, .CopyTo("b"), mut fx)
+    assert s.copier.stage is .Planning && fx.len() == 1 && s.waiting()
+    let gen = s.copier.job.gen
+    let plan = CopyPlan { tables: [CopyTable { schema: "d", into: "d", name: "t", cols: [CopyCol { name: "id", fixed: true }, CopyCol { name: "email", hide: true }] }], rows: [CopyItem { table: 0, sqls: ["1", "'x'"], vals: [.Some("1"), .Some("x")] }] }
+    on_reply(mut s, Reply { slot: COPY_SLOT, gen: gen + 1, body: .Planned(plan.clone()) }, mut fx)
+    assert s.copier.stage is .Planning
+    on_reply(mut s, Reply { slot: COPY_SLOT, gen, body: .Planned(plan.clone()) }, mut fx)
+    assert s.copier.stage is .Ready
+    update(mut s, .CopyHide(0, 0), mut fx)
+    update(mut s, .CopyHide(0, 1), mut fx)
+    assert !s.copier.plan.tables[0].cols[0].hide && !s.copier.plan.tables[0].cols[1].hide
+    fx = []
+    update(mut s, .CopyGo, mut fx)
+    update(mut s, .CopyGo, mut fx)
+    assert fx.len() == 1
+    on_reply(mut s, Reply { slot: COPY_SLOT, gen, body: .Copied { error: "no" } }, mut fx)
+    assert s.copier.error == "no" && s.overlay is .CopyOut
+    update(mut s, .CopyGo, mut fx)
+    on_reply(mut s, Reply { slot: COPY_SLOT, gen, body: .Copied { error: "" } }, mut fx)
+    assert s.overlay is .None && s.copier.stage is .Pick
+}

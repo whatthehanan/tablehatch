@@ -90,6 +90,27 @@ pub fn update(mut s: State, move m: Msg, mut fx: Vec<Fx>) {
             s.overlay = .Form
             s.focus = .Some(.FormFirst)
         }
+        .CopyOut => copy_open(mut s)
+        .CopyTo(id) => if s.copier.stage is .Pick | .Ready {
+            for q in s.saved.profiles { if q.id == id {
+                s.copier.job.to = q.clone()
+                s.copier.job.to_password = ""
+                for k in s.conns { if k.profile.id == q.id { s.copier.job.to_password = k.password.clone() } }
+                s.copier.job.gen = s.id()
+                s.copier.stage = .Planning
+                s.copier.error = ""
+                fx.push(.PlanCopy(s.copier.job.clone()))
+                return
+            } }
+        }
+        .CopyHide(t, i) => if s.copier.stage is .Ready && t < s.copier.plan.tables.len() && i < s.copier.plan.tables[t].cols.len() && !s.copier.plan.tables[t].cols[i].fixed {
+            s.copier.plan.tables[t].cols[i].hide = !s.copier.plan.tables[t].cols[i].hide
+        }
+        .CopyGo => if s.copier.stage is .Ready && s.copier.plan.count(.None, .New) > 0 {
+            s.copier.stage = .Copying
+            s.copier.error = ""
+            fx.push(.RunCopy { job: s.copier.job.clone(), plan: s.copier.plan.clone() })
+        }
         .FlipKeep => { s.form.keep = !s.form.keep }
         .OpenFile => { s.overlay = .None; fx.push(.ChooseFile { into: .None }) }
         .Field(f, v) => {
@@ -1043,6 +1064,49 @@ priv fn save_form(mut s: State, go: bool, mut fx: Vec<Fx>) {
     }
 }
 
+/// Asks where the selected rows should go.
+priv fn copy_open(mut s: State) {
+    let .Some((c, t)) = s.here() else { return }
+    s.overlay = .None
+    if s.copier.stage is .Copying { s.toast("Vein is still copying rows. Wait for that to finish.", .Info); return }
+    let tab = s.conns[c].tabs[t]
+    let g = tab.grids[tab.at]
+    let info = tab.info
+    let keyed = false
+    for x in info.columns { if x.pk { keyed = true } }
+    if !(tab.kind is .Table) || !(tab.object is .Table) || !g.active { return }
+    if !keyed { s.toast("This table has no primary key, so its rows can't be copied to another database.", .Bad); return }
+    let picks: Vec<str> = []
+    for r in g.selected_rows() { if !g.is_added(r) { picks.push(g.identity(r, info, s.conns[c].profile.engine)) } }
+    if picks.len() == 0 { s.toast("Commit the new row first, then copy it.", .Info); return }
+    let job = CopyJob { from: s.conns[c].profile.clone(), from_password: s.conns[c].password.clone(), schema: info.schema.clone(), table: info.name.clone(), picks: move picks }
+    s.copier = Copier { job: move job }
+    s.overlay = .CopyOut
+}
+
+priv fn on_copied(mut s: State, move r: Reply) {
+    if r.gen != s.copier.job.gen { return }
+    match move r.body {
+        .Planned(plan) => {
+            s.copier.error = plan.error.clone()
+            s.copier.stage = if plan.error.is_empty() { .Ready } else { .Pick }
+            s.copier.plan = move plan
+        }
+        .Copied { error } => {
+            s.copier.stage = .Ready
+            s.copier.error = error.clone()
+            let shown = s.overlay is .CopyOut
+            if error.is_empty() {
+                let n = s.copier.plan.count(.None, .New)
+                if shown { s.overlay = .None }
+                s.toast("Copied $n ${if n == 1 { "row" } else { "rows" }} to ${s.copier.job.to.name}.", .Good)
+                s.copier = Copier {}
+            } else if !shown { s.toast("Nothing was copied. $error", .Bad) }
+        }
+        _ => {}
+    }
+}
+
 /// Opens a SQLite file, remembering it as a connection.
 pub fn open_path(mut s: State, path: str, mut fx: Vec<Fx>) {
     for p in s.saved.profiles { if p.engine is .Sqlite && p.path == path { connect(mut s, p.clone(), .None, false, mut fx); return } }
@@ -1632,6 +1696,7 @@ pub fn on_reply(mut s: State, move r: Reply, mut fx: Vec<Fx>) {
         if path == s.project.path { s.project.scan = scan.clone() }
         return
     }
+    if r.slot == COPY_SLOT { on_copied(mut s, move r); return }
     if r.slot == ASK_SLOT { on_asked(mut s, move r, mut fx); return }
     if r.body is .CancelFailed { error } { s.toast("Couldn't stop it: $error", .Bad); return }
     let found: Option<u64> = .None

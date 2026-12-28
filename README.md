@@ -49,6 +49,19 @@ Then press ⇧⌘O to open a project folder and let Vein find its databases, ⌘
 - Import CSV into a table, matching columns by name, or as a new table. If a row doesn't fit, Vein names its line and keeps none of them.
 - Run an SQL file, including dumps from `pg_dump`, `mysqldump`, `mariadb-dump` and `sqlite3`. Vein first says how many statements it has, whether any drop something, and whether a failure can be undone.
 
+### Copy rows to another database
+
+Right-click a row and choose **Copy to another database…** to take it from, say, staging to your own Mac, with every row it depends on.
+
+![Three rows about to be copied to a local database, with names, email and phone ticked to be hidden](docs/images/copy.png)
+
+- Vein follows foreign keys and shows which rows would be added before it writes anything.
+- A row that is already there stays as it is, even when its values differ.
+- Ticked columns get made-up values instead of the real ones. Vein ticks columns whose name suggests personal data, such as `email` or `phone`. It can't recognise everything, so check the list.
+- The copy is one transaction: all of the rows, or none.
+
+Both databases must be of the same kind, and the tables must already exist in the second one. Rows that point *to* the copied row stay behind. One copy holds up to 500 rows.
+
 ### Write SQL
 
 ![A query in Vein's SQL editor, with its results below](docs/images/query.png)
