@@ -1,7 +1,7 @@
 /// TableHatch: a native database client for SQLite, MySQL/MariaDB and PostgreSQL.
 Package {
     name: "tablehatch"
-    version: "0.5.0"
+    version: "0.5.1"
     toolchain: "0.0.20"
     entry: "tablehatch.main"
     deps: [
