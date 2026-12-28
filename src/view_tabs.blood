@@ -334,6 +334,8 @@ priv fn query_tab(s: State, c: u64, t: u64, w: f32, h: f32, p: Pal, mut v: ui.Vi
     let rest = left - ed_h - 7.0 - 34.0
     if tab.trial is .Some(k) { trial_view(s, c, t, k, w, rest, p, mut v); return }
     results_bar(s, c, tab, p, mut v)
+    // Why a commit failed, for as long as its changes are still there.
+    if tab.staged() > 0 && !tab.error.is_empty() { rest -= error_bar(tab.error, p, mut v) }
     let r = tab.grids[tab.at].set
     if !tab.ran || (tab.running && s.now > tab.started + 250_000_000) { waiting(mut v, rest, s, tab, p) }
     else if r.is_err() {
@@ -415,7 +417,6 @@ priv fn results_bar(s: State, c: u64, tab: Tab, p: Pal, mut v: ui.View<Msg>) {
             txt(mut v, "ms", took(r.elapsed_us), 11.5, ui.FACE_REGULAR, p.faint)
         }
         let n = tab.staged()
-        if !tab.error.is_empty() && !r.is_err() { line(mut v, "bad", preview(tab.error), 12.0, ui.FACE_MEDIUM, p.red) }
         if n > 0 {
             txt(mut v, "changed", if n == 1 { "1 row changed" } else { "$n rows changed" }, 12.0, ui.FACE_MEDIUM, p.amber)
             btn(mut v, "discard", "Discard", .Quiet, p, .Discard)

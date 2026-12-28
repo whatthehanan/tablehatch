@@ -556,10 +556,11 @@ pub fn State.menu_entries(s: State, what: MenuOf) -> Vec<Entry> {
             if s.conns[c].tabs[t].kind is .Table && s.conns[c].tabs[t].object is .Table { out.push(Entry { label: if one { "Copy to another database…" } else { "Copy $n rows to another database…" }, icon: "arrow.right.doc.on.clipboard", msg: .CopyOut, split: true }) }
             if !locked {
                 let gone = g.is_deleted(g.row)
-                if one { out.push(Entry { label: "Edit value…", note: "⇧↩", icon: "pencil", msg: .EditBig, split: true }) }
-                out.push(Entry { label: "Set to NULL", note: "⌥⌫", icon: "circle.slash", msg: .SetNull, split: !one })
+                let open = s.conns[c].tabs[t].fixed_col(g.col).is_empty()
+                if one && open { out.push(Entry { label: "Edit value…", note: "⇧↩", icon: "pencil", msg: .EditBig, split: true }) }
+                if open { out.push(Entry { label: "Set to NULL", note: "⌥⌫", icon: "circle.slash", msg: .SetNull, split: !one }) }
                 if one && s.conns[c].tabs[t].kind is .Table { out.push(Entry { label: "Duplicate row", note: "⌘D", icon: "plus.square.on.square", msg: .CopyRow }) }
-                out.push(Entry { label: "${if gone { "Keep" } else { "Delete" }} ${if one { "row" } else { "$n rows" }}", note: "⌫", icon: "trash", msg: .DeleteRows, danger: !gone })
+                out.push(Entry { label: "${if gone { "Keep" } else { "Delete" }} ${if one { "row" } else { "$n rows" }}", note: "⌫", icon: "trash", msg: .DeleteRows, danger: !gone, split: !open })
             }
         }
         .Head(i) => {

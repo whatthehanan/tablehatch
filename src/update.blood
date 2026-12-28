@@ -1850,7 +1850,10 @@ priv fn on_results(mut s: State, c: u64, t: u64, seq: u64, move results: Vec<Res
             s.conns[c].tabs[t].running = false
             s.conns[c].tabs[t].ran = true
             s.conns[c].tabs[t].error = error.clone()
-            if !error.is_empty() { return }
+            if !error.is_empty() {
+                if s.conns[c].tabs[t].kind is .Query { s.toast("Committed, but the rows couldn't be read again: $error", .Bad) }
+                return
+            }
             // Keep the widths, scroll and selection when the same columns come back.
             // For a query, this is the result that was edited, read again.
             let at = s.conns[c].tabs[t].at
@@ -1863,7 +1866,11 @@ priv fn on_results(mut s: State, c: u64, t: u64, seq: u64, move results: Vec<Res
             if same { next.scroll_to(old.x, 0.0) }
             if old.active && next.rows() > 0 { next.select(old.row, old.col, false); next.reveal() }
             next.scope = s.conns[c].tabs[t].scope
-            if same && next.scope == old.scope { next.origin = old.origin.clone() }
+            if next.scope == old.scope && old.origin is .Some(o) {
+                // The table can have changed meanwhile, so its columns are matched anew. Otherwise the next click looks it up.
+                let again = match_bases(read_source(next.set.sql, s.conns[c].profile.engine), o.info, next.set.cols, s.conns[c].profile.engine)
+                if again.why.is_empty() { next.origin = .Some(move again) }
+            }
             s.conns[c].tabs[t].grids[at] = move next
         }
         .Commit => {

@@ -14,6 +14,10 @@ priv const CLIENT_MULTI_RESULTS: u32 = 0x20000
 priv const CLIENT_PLUGIN_AUTH: u32 = 0x80000
 priv const MORE_RESULTS: u64 = 0x8
 priv const IN_TRANSACTION: u64 = 0x1
+priv const AUTOCOMMIT: u64 = 0x2
+
+/// With autocommit off, any read opens a transaction, so only one opened with autocommit on counts.
+priv fn began(status: u64) -> bool { status & IN_TRANSACTION != 0 && status & AUTOCOMMIT != 0 }
 priv const CHARSET_UTF8MB4: u8 = 45
 priv const BINARY_CHARSET: u64 = 63
 
@@ -26,7 +30,7 @@ pub linear struct MyConn {
     /// Set once the socket has failed; nothing more can be sent on it.
     pub dead: bool
     pub version: str
-    /// The server says a transaction is open.
+    /// The server says someone opened a transaction.
     pub in_tx: bool = false
 }
 
@@ -376,7 +380,7 @@ priv fn MyConn.result(mut c: MyConn, mut out: ResultSet, limit: u64) -> bool nee
     if head[0] == 0x00 {
         let d = my_ok(head)?
         out.affected += d.affected.to_i64()
-        c.in_tx = d.status & IN_TRANSACTION != 0
+        c.in_tx = began(d.status)
         return d.status & MORE_RESULTS != 0
     }
     if head[0] == 0xfb { fail DbError { message: "LOAD DATA LOCAL isn't supported." } }
@@ -406,7 +410,7 @@ priv fn MyConn.result(mut c: MyConn, mut out: ResultSet, limit: u64) -> bool nee
         if b[0] == 0xfe && b.len() < 9 {
             let p = Pk { at: 3 }
             let status = pk_int(mut p, b, 2)?
-            c.in_tx = status & IN_TRANSACTION != 0
+            c.in_tx = began(status)
             return status & MORE_RESULTS != 0
         }
         // Rows past the limit are read and dropped, which keeps the connection in step.

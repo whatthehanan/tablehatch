@@ -113,6 +113,39 @@ priv fn edits_result(p: Profile, pw: str, replies: std.sync.Channel<Reply>, boxe
     go(mut s, .PickTab(o), boxes, replies, pw)
     go(mut s, .Commit, boxes, replies, pw)
     if s.conns[0].tabs[o].dirty() || s.conns[0].tabs[o].grids[0].set.cell(0, 1) != "late" { return "settled: ${s.conns[0].tabs[o].error}" }
+    // Edits go to the table the rows came from, even once another schema with the same table is chosen.
+    if !(p.engine is .Sqlite) {
+        let home = s.conns[0].schema()
+        go(mut s, .OpenText("drop schema if exists vein_two${if p.engine is .Postgres { " cascade" } else { "" }}; create schema vein_two; create table vein_two.vein_res (id int primary key, name varchar(20), city varchar(20)); insert into vein_two.vein_res values (1, 'x', 'theirs'); select id, city from vein_res where id = 1;"), boxes, replies, pw)
+        let w = s.conns[0].active
+        go(mut s, .Run(true), boxes, replies, pw)
+        if s.overlay is .Confirm(_) { go(mut s, .Yes, boxes, replies, pw) }
+        go(mut s, cell_msg(0, 5.0 + s.conns[0].tabs[w].grids[4].widths[0]), boxes, replies, pw)
+        go(mut s, .PasteCell("ours"), boxes, replies, pw)
+        go(mut s, .PickSchema("vein_two"), boxes, replies, pw)
+        if s.conns[0].schema() != "vein_two" { return "schema: ${s.conns[0].schema()}" }
+        go(mut s, .Commit, boxes, replies, pw)
+        if s.conns[0].tabs[w].dirty() { return "other schema: ${s.conns[0].tabs[w].error}" }
+        go(mut s, .OpenText("select (select city from $home.vein_res where id = 1), (select city from vein_two.vein_res where id = 1); drop schema vein_two${if p.engine is .Postgres { " cascade" } else { "" }};"), boxes, replies, pw)
+        let x = s.conns[0].active
+        go(mut s, .Run(true), boxes, replies, pw)
+        if s.overlay is .Confirm(_) { go(mut s, .Yes, boxes, replies, pw) }
+        let both = "${s.conns[0].tabs[x].grids[0].set.cell(0, 0)},${s.conns[0].tabs[x].grids[0].set.cell(0, 1)}"
+        if both != "ours,theirs" { return "wrote to the wrong table: $both" }
+        go(mut s, .PickSchema(home.clone()), boxes, replies, pw)
+    }
+    // With autocommit off, reading opens a transaction that nobody asked for.
+    if p.engine is .Mysql {
+        go(mut s, .OpenText("set autocommit = 0; select id, city from vein_res where id = 1;"), boxes, replies, pw)
+        let y = s.conns[0].active
+        go(mut s, .Run(true), boxes, replies, pw)
+        go(mut s, cell_msg(0, 5.0 + s.conns[0].tabs[y].grids[1].widths[0]), boxes, replies, pw)
+        go(mut s, .PasteCell("off"), boxes, replies, pw)
+        go(mut s, .Commit, boxes, replies, pw)
+        if s.conns[0].tabs[y].dirty() { return "autocommit off: ${s.conns[0].tabs[y].error}" }
+        go(mut s, .OpenText("set autocommit = 1;"), boxes, replies, pw)
+        go(mut s, .Run(true), boxes, replies, pw)
+    }
     // A temporary table hides the real one, and a view isn't a table.
     for made in ["create temporary table vein_res (id int primary key, name varchar(20), city varchar(20)); insert into vein_res values (1, 'temp', 'x'); select * from vein_res;", "drop table vein_res; create view vein_see as select id from vein_res; select * from vein_see;"] {
         go(mut s, .OpenText(made.clone()), boxes, replies, pw)
