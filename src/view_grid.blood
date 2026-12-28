@@ -30,7 +30,7 @@ pub fn grid_view(s: State, c: u64, t: u64, w: f32, h: f32, p: Pal, mut v: ui.Vie
                     .Move => if s.pressed { .Send(.Grid(.Drag { y: e.y }, e.rect.w, e.rect.h)) } else { .Pass }
                     .Up { .. } | .Cancel => .Send(.Released)
                     .Wheel { dx, dy, .. } => .Send(.Grid(.Wheel { dx, dy }, e.rect.w, e.rect.h))
-                    .Key { key, .. } => if grid_wants(key, e.mods) { .Send(.Grid(.Key { key, mods: e.mods }, e.rect.w, e.rect.h)) } else { .Pass }
+                    .Key { key, .. } => if types_space(key, e.mods) { .Send(.Grid(.Text(" "), e.rect.w, e.rect.h)) } else if grid_wants(key, e.mods) { .Send(.Grid(.Key { key, mods: e.mods }, e.rect.w, e.rect.h)) } else { .Pass }
                     .Text { text } => .Send(.Grid(.Text(text.clone()), e.rect.w, e.rect.h))
                     _ => .Pass
                 } }
