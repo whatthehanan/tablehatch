@@ -6,7 +6,7 @@ Vein is an [MCP](https://modelcontextprotocol.io) server. Claude and other AI cl
 
 1. [Install Vein](../README.md#install) in `/Applications`. If you keep it elsewhere, change the path in the steps below. It must be a full path.
 2. Open Vein and save at least one connection, with its password.
-3. Choose what clients may do with each connection, under **AI clients** in Edit connection: **No access**, **Read**, or **Read and propose**. Connections start at **Read**.
+3. Choose what clients may do with each connection, under **AI clients** in Edit connection: **No access**, **Read**, or **Propose**, which includes reading. Connections start at **Read**.
 
 ## Add it to a client
 
@@ -64,7 +64,7 @@ Any client that can run a local (stdio) MCP server works. Give it this command:
 - "Which databases do I have in Vein?"
 - "What tables are in my shop database, and how are they related?"
 - "Which ten customers spent the most last month?"
-- "Customers 1 and 2 moved to Oslo. Propose that change." (needs **Read and propose**)
+- "Customers 1 and 2 moved to Oslo. Propose that change." (needs **Propose**)
 
 ## Tools
 

@@ -458,7 +458,7 @@ priv fn form_fields(f: Form, q: Profile, p: Pal, mut v: ui.View<Msg>) {
         if q.engine is .Sqlite { check(mut v, "new", "Create the file if it's missing", f.create, p, .FlipCreate) }
     }
     labeled(mut v, "ai", "AI clients", p) { mut v =>
-        segments(mut v, "s", ["No access", "Read", "Read and propose"], match q.ai { .Off => 0, .Read => 1, .Propose => 2 }, true, p, |i| .PickAccess(i))
+        segments(mut v, "s", ["No access", "Read", "Propose"], match q.ai { .Off => 0, .Read => 1, .Propose => 2 }, true, p, |i| .PickAccess(i))
     }
     if q.engine is .Sqlite { return }
     if q.tls {
