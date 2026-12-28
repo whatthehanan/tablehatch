@@ -28,6 +28,8 @@ pub enum Req {
     /// Looks for a project's databases.
     Scan { path: str }
     PlanCopy(CopyJob)
+    /// Looks up the table a query's rows are from.
+    FindTable { tab: u64, seq: u64, at: u64, schema: str, table: str }
     RunCopy { job: CopyJob, plan: CopyPlan }
     Cancel { profile: Profile, password: str, key: CancelKey }
     /// These three are for `ask_worker`.
@@ -59,6 +61,7 @@ pub enum Body {
     Tested { error: str }
     Scanned { path: str, scan: Scan }
     Planned(CopyPlan)
+    FoundTable { tab: u64, seq: u64, at: u64, info: TableInfo, error: str }
     Copied { error: str }
     CancelFailed { error: str }
     /// The assistant reads on this connection, for stopping it.
@@ -151,6 +154,11 @@ priv fn serve(slot: u64, gen: u64, inbox: std.sync.Channel<Req>, out: std.sync.S
                 let results = if atomic { run_atomic(mut s, stmts) } else { run_all(mut s, stmts, limit) }
                 answer(out, slot, gen, .Ran { tab, seq, results: move results })
             }
+            .FindTable { tab, seq, at, schema: sc, table } => {
+                let error = ""
+                let info = try { find_table(mut s, sc, table)? } catch { e => { error = e.message.clone(); TableInfo {} } }
+                answer(out, slot, gen, .FoundTable { tab, seq, at, info: move info, error })
+            }
             .Look { path, csv, schema: sc, table } => {
                 let found = look_at(path, csv, profile.engine)
                 let info = TableInfo {}
@@ -227,6 +235,8 @@ pub fn run_all(mut s: Session, stmts: Vec<str>, limit: u64) -> Vec<ResultSet> ne
 /// All or nothing: an error, or a statement that doesn't hit exactly one row, rolls everything back.
 pub fn run_atomic(mut s: Session, stmts: Vec<str>) -> Vec<ResultSet> needs { DbSys } {
     let out: Vec<ResultSet> = []
+    // Someone's own BEGIN is theirs to finish. The COMMIT below would do that for them.
+    if s.in_transaction() { return [ResultSet.failed("", "A transaction is still open here, from a BEGIN that was run. Finish it with COMMIT or ROLLBACK first.")] }
     let begin = s.run("BEGIN", 1)
     if begin.is_err() { return [move begin] }
     for sql in stmts {

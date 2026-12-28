@@ -28,6 +28,19 @@ pub struct Grid {
     pub deleted: Vec<u64> = []
     /// Rows added below the fetched ones. Cells without an edit keep the column's default.
     pub added: u64 = 0
+    /// For the result of a query: the table its rows are from, once that has been looked up.
+    pub origin: Option<Origin> = .None
+    pub seeking: bool = false
+    /// The connection's scope when the rows were read, or 0 when it changed right after.
+    pub scope: u64 = 0
+    /// Someone double-clicked before that was known.
+    pub eager: bool = false
+}
+
+/// The table's column shown in `col`, or "" for something the query worked out.
+pub fn Grid.base(g: Grid, col: u64) -> str {
+    if g.origin is .Some(o) { return if col < o.bases.len() { o.bases[col].clone() } else { "" } }
+    if col < g.set.cols.len() { g.set.cols[col].name.clone() } else { "" }
 }
 
 pub fn Grid.of(move set: ResultSet, widths: Vec<f32>) -> Grid {
@@ -123,6 +136,14 @@ pub fn Grid.pending(g: Grid) -> u64 {
     let rows: Vec<u64> = []
     for e in g.edits { if !g.is_added(e.row) && !g.is_deleted(e.row) && !rows.contains(e.row) { rows.push(e.row) } }
     rows.len() + g.deleted.len() + g.added
+}
+
+/// Makes the staged changes part of the rows, for when they can't be read again.
+pub fn Grid.settle(mut g: Grid) {
+    for e in g.edits { if e.row < g.set.rows.len() { g.set.rows[e.row][e.col] = e.value.clone() } }
+    let kept: Vec<Vec<Option<str>>> = []
+    for i in 0..g.set.rows.len() { if !g.deleted.contains(i) { kept.push(g.set.rows[i].clone()) } }
+    g.set.rows = move kept
 }
 
 pub fn Grid.discard(mut g: Grid) {
@@ -239,7 +260,7 @@ pub fn edit_block(info: TableInfo, g: Grid, read_only: bool, kind: ObjectKind) -
         if !c.pk { continue }
         keys += 1
         let shown = false
-        for h in g.set.cols { if h.name == c.name { shown = true; if h.kind is .Blob { return "Tables with a binary primary key can't be edited." } } }
+        for i in 0..g.set.cols.len() { if g.base(i) == c.name { shown = true; if g.set.cols[i].kind is .Blob { return "Tables with a binary primary key can't be edited." } } }
         if !shown { return "Still loading." }
     }
     if keys == 0 { "This table has no primary key, so rows can't be edited safely." } else { "" }
@@ -257,7 +278,7 @@ pub fn Grid.changes(g: Grid, info: TableInfo, engine: Engine) -> Vec<str> {
         done.push(e.row)
         let sets: Vec<str> = []
         for f in g.edits {
-            if f.row == e.row { sets.push("${quote_ident(g.set.cols[f.col].name, engine)} = ${literal(f.value, g.set.cols[f.col].kind, engine)}") }
+            if f.row == e.row { sets.push("${quote_ident(g.base(f.col), engine)} = ${literal(f.value, g.set.cols[f.col].kind, engine)}") }
         }
         out.push("UPDATE $target SET ${std.text.join(sets, ", ")} WHERE ${g.identity(e.row, info, engine)}")
     }
@@ -281,8 +302,8 @@ pub fn Grid.changes(g: Grid, info: TableInfo, engine: Engine) -> Vec<str> {
 pub fn Grid.identity(g: Grid, row: u64, info: TableInfo, engine: Engine) -> str {
     let parts: Vec<str> = []
     for c in 0..g.set.cols.len() {
-        if !is_key(info, g.set.cols[c].name) { continue }
-        let name = quote_ident(g.set.cols[c].name, engine)
+        if !is_key(info, g.base(c)) { continue }
+        let name = quote_ident(g.base(c), engine)
         parts.push(if g.set.rows[row][c] is .Some(_) { "$name = ${literal(g.set.rows[row][c], g.set.cols[c].kind, engine)}" } else { "$name IS NULL" })
     }
     // `edit_block` refuses tables without a key, so this only guards against a bug.

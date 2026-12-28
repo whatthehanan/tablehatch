@@ -1,0 +1,140 @@
+/// Editing the rows of a query: which statements allow it, and the edits themselves.
+namespace vein
+
+priv fn source_as(sql: str, engine: Engine) -> str {
+    let s = read_source(sql, engine)
+    if !s.why.is_empty() { return "no" }
+    "${s.schema}.${s.table}: ${std.text.join([ match k { .Star => "*", .Col(n) => n.clone(), .Other => "-" } for k in s.picks ], " ")}"
+}
+
+test "origin: reads which table a query is about" {
+    for (sql, want) in [
+        ("select * from t", ".t: *"), ("SELECT id, a.name AS n, total * 2 x FROM main.t a WHERE id IN (SELECT 1 UNION SELECT 2) ORDER BY 1 LIMIT 5;", "main.t: id name -")
+        ("select t.*, count from t -- from u", ".t: * count"), ("select id from t for update", "no"), ("select id from t, u", "no"), ("select id from t join u", "no")
+        ("select id from t union select id from u", "no"), ("select distinct id from t", "no"), ("select id from t group by id", "no"), ("select id from (select 1 id) x", "no")
+        ("select id from f(1)", "no"), ("with t as (select 1) select * from t", "no"), ("select 1", "no"), ("update t set a = 1", "no"), ("", "no"), ("select id from t; select 2", "no")
+        ("select u.id from t", ".t: -"), ("select x.id from t x", ".t: id"), ("select t.id from t x", ".t: -"), ("select max(id), (select id from u), 'from' from t", ".t: - - -")
+        ("select id from t tablesample bernoulli (1)", "no"), ("select id from t use index (a)", "no"), ("select a.b.id from a.b", "a.b: id"), ("select id::text from t", ".t: -"), ("select user, \"user\" from t", ".t: - user")
+        ("select extract(year from d), id from t offset 1", ".t: - id"), ("select id into u from t", "no"), ("select", "no"), ("select from t", ".t: "), ("select id from", "no")
+    ] { let got = source_as(sql, .Postgres); assert got == want }
+    assert source_as("select `id`, Name from `my t`", .Mysql) == ".my t: id Name" && source_as("select Name from T", .Postgres) == ".t: name"
+}
+
+priv fn bases_of(sql: str, cols: Vec<str>) -> str {
+    let info = TableInfo { name: "t", columns: [ColumnInfo { name: "id", pk: true }, ColumnInfo { name: "name" }] }
+    let o = match_bases(read_source(sql, .Sqlite), info, [ Column { name: c.clone() } for c in cols ], .Sqlite)
+    if o.why.is_empty() { std.text.join(o.bases, ",") } else { "no" }
+}
+
+test "origin: matches result columns to the table's" {
+    assert bases_of("select * from t", ["id", "name"]) == "id,name" && bases_of("select NAME as id, id as name from t", ["id", "name"]) == "name,id"
+    assert bases_of("select *, name, 1 from t", ["id", "name", "name", "1"]) == "id,name,,"
+    // The key has to be there, and the table has to be as the result shows it.
+    assert bases_of("select name from t", ["name"]) == "no" && bases_of("select * from t", ["id", "other"]) == "no" && bases_of("select * from t", ["id"]) == "no" && bases_of("select id from t", ["id", "x"]) == "no"
+}
+
+/// Swapped names, a worked-out column, a second result, and what must be refused.
+priv fn edits_result(p: Profile, pw: str, replies: std.sync.Channel<Reply>, boxes: Vec<std.sync.Channel<Req>>) -> str needs { SqliteSys } {
+    let s = State {}
+    s.saved.profiles = [p.clone()]
+    go(mut s, .OpenProfile(p.id.clone()), boxes, replies, pw)
+    if s.conns.len() != 1 || !(s.conns[0].phase is .Ready) { return "not connected" }
+    go(mut s, .OpenText("drop table if exists vein_res; create table vein_res (id int primary key, name varchar(20), city varchar(20)); insert into vein_res values (1,'one','a'),(2,'two','b'),(3,'three','c'); select 1; select city as name, id as nr, name as city, id * 2 as twice from vein_res where id < 9 order by id;"), boxes, replies, pw)
+    go(mut s, .Run(true), boxes, replies, pw)
+    if s.overlay is .Confirm(_) { go(mut s, .Yes, boxes, replies, pw) }
+    let g = s.conns[0].tabs[0].at
+    if g != 4 { return "script: $g ${s.conns[0].tabs[0].error}" }
+    if s.conns[0].tabs[0].grids[g].origin is .Some(_) { return "looked up before anyone clicked" }
+    // A double click before the table is known still opens the cell once it is.
+    tell(mut s, cell_msg(0, 5.0), boxes, pw)
+    tell(mut s, .Grid(.Down { x: GUTTER_W + 5.0, y: 4.0, clicks: 2, mods: ui.Mods {} }, 900.0, 600.0), boxes, pw)
+    if !s.conns[0].tabs[0].grids[g].seeking { return "not looked up" }
+    rest(mut s, 0, boxes, replies, pw)
+    if !s.conns[0].tabs[0].grids[g].editing { return "locked: ${s.conns[0].tabs[0].locked(false)}" }
+    go(mut s, .Draft("it's x"), boxes, replies, pw)
+    go(mut s, .DraftDone(1, 0), boxes, replies, pw)
+    go(mut s, .DeleteRows, boxes, replies, pw)
+    // The worked-out column stays as it is.
+    let far = 5.0f32
+    for i in 0..3u64 { far += s.conns[0].tabs[0].grids[g].widths[i] }
+    go(mut s, cell_msg(2, far), boxes, replies, pw)
+    go(mut s, .PasteCell("9"), boxes, replies, pw)
+    if s.conns[0].tabs[0].staged() != 2 || !s.conns[0].tabs[0].dirty() { return "staged ${s.conns[0].tabs[0].staged()}" }
+    go(mut s, .Run(true), boxes, replies, pw)
+    go(mut s, .PickResult(0), boxes, replies, pw)
+    if s.conns[0].tabs[0].staged() != 2 || s.conns[0].tabs[0].at != g { return "running or switching dropped the edits" }
+    let history = s.saved.history.len()
+    go(mut s, .Commit, boxes, replies, pw)
+    let t = s.conns[0].tabs[0].clone()
+    if t.dirty() || !t.error.is_empty() || t.grids.len() != 5 || t.at != g { return "commit: ${t.error}" }
+    let rows = std.text.join([ std.text.join([ (c ?? "NULL").clone() for c in row ], ",") for row in t.grids[g].set.rows ], ";")
+    if rows != "it's x,1,one,2;c,3,three,6" { return "read again: $rows" }
+    if s.saved.history.len() != history { return "the reading again went into the history" }
+    // The next edit needs no new lookup. One that fails changes nothing and stays staged.
+    go(mut s, cell_msg(0, 5.0), boxes, replies, pw)
+    go(mut s, .PasteCell("y"), boxes, replies, pw)
+    let one = 5.0 + s.conns[0].tabs[0].grids[g].widths[0]
+    go(mut s, cell_msg(0, one), boxes, replies, pw)
+    go(mut s, .PasteCell("3"), boxes, replies, pw)
+    go(mut s, .Commit, boxes, replies, pw)
+    if !s.conns[0].tabs[0].error.starts_with("Nothing was changed.") || s.conns[0].tabs[0].staged() != 1 { return "a failure went unnoticed: ${s.conns[0].tabs[0].error}" }
+    go(mut s, .Discard, boxes, replies, pw)
+    if s.conns[0].tabs[0].dirty() { return "discard" }
+    // Someone's own transaction isn't committed along with an edit.
+    go(mut s, .OpenText("begin; update vein_res set city = 'mine' where id = 3; select id, city from vein_res where id = 3;"), boxes, replies, pw)
+    let k = s.conns[0].active
+    go(mut s, .Run(true), boxes, replies, pw)
+    go(mut s, cell_msg(0, 5.0 + s.conns[0].tabs[k].grids[2].widths[0]), boxes, replies, pw)
+    go(mut s, .PasteCell("edit"), boxes, replies, pw)
+    go(mut s, .Commit, boxes, replies, pw)
+    if s.conns[0].tabs[k].error.is_empty() { return "committed inside an open transaction" }
+    go(mut s, .Discard, boxes, replies, pw)
+    go(mut s, .OpenText("rollback; select id, city from vein_res where id = 3;"), boxes, replies, pw)
+    let e = s.conns[0].active
+    go(mut s, .Run(true), boxes, replies, pw)
+    let left = s.conns[0].tabs[e].grids[1].set.cell(0, 1)
+    if left != "c" { return "after the rollback: $left" }
+    // Once a name could mean another table, a result read before that isn't edited any more.
+    go(mut s, .OpenText("select id, city from vein_res;"), boxes, replies, pw)
+    let o = s.conns[0].active
+    go(mut s, .Run(true), boxes, replies, pw)
+    go(mut s, .OpenText("create temporary table vein_other (id int);"), boxes, replies, pw)
+    go(mut s, .Run(true), boxes, replies, pw)
+    go(mut s, .PickTab(o), boxes, replies, pw)
+    go(mut s, cell_msg(0, 5.0), boxes, replies, pw)
+    if !s.conns[0].tabs[o].locked(false).starts_with("Run the query again") { return "stale: ${s.conns[0].tabs[o].locked(false)}" }
+    go(mut s, .Run(true), boxes, replies, pw)
+    let city = 5.0 + s.conns[0].tabs[o].grids[0].widths[0]
+    go(mut s, cell_msg(0, city), boxes, replies, pw)
+    go(mut s, .PasteCell("late"), boxes, replies, pw)
+    go(mut s, .OpenText("drop table vein_other;"), boxes, replies, pw)
+    go(mut s, .Run(true), boxes, replies, pw)
+    if s.overlay is .Confirm(_) { go(mut s, .Yes, boxes, replies, pw) }
+    go(mut s, .PickTab(o), boxes, replies, pw)
+    go(mut s, .Commit, boxes, replies, pw)
+    if s.conns[0].tabs[o].dirty() || s.conns[0].tabs[o].grids[0].set.cell(0, 1) != "late" { return "settled: ${s.conns[0].tabs[o].error}" }
+    // A temporary table hides the real one, and a view isn't a table.
+    for made in ["create temporary table vein_res (id int primary key, name varchar(20), city varchar(20)); insert into vein_res values (1, 'temp', 'x'); select * from vein_res;", "drop table vein_res; create view vein_see as select id from vein_res; select * from vein_see;"] {
+        go(mut s, .OpenText(made.clone()), boxes, replies, pw)
+        let n = s.conns[0].active
+        go(mut s, .Run(true), boxes, replies, pw)
+        if s.overlay is .Confirm(_) { go(mut s, .Yes, boxes, replies, pw) }
+        go(mut s, cell_msg(0, 5.0), boxes, replies, pw)
+        if s.conns[0].tabs[n].grids[2].origin is .None { return "no lookup: ${s.conns[0].tabs[n].error}" }
+        // PostgreSQL knows a temporary table by a schema of its own, so there it can be edited.
+        if s.conns[0].tabs[n].locked(false).is_empty() && !(p.engine is .Postgres && made.starts_with("create temp")) { return "editable: $made" }
+    }
+    go(mut s, .OpenText("drop view vein_see; drop table vein_res;"), boxes, replies, pw)
+    go(mut s, .Run(true), boxes, replies, pw)
+    if s.overlay is .Confirm(_) { go(mut s, .Yes, boxes, replies, pw) }
+    ""
+}
+
+test "origin: rows of a query are edited in their table" {
+    provide { FlowSys, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let lite = rig(.EditsResult, Profile { id: "s", name: "S", engine: .Sqlite, path: ":memory:" }, "")
+        assert lite == ""
+        if mysql_profile() is .Some((p, pw)) { let said = rig(.EditsResult, p, pw); assert said == "" }
+        if pg_profile() is .Some((p, pw)) { let said = rig(.EditsResult, p, pw); assert said == "" }
+    }
+}

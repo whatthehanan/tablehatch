@@ -209,6 +209,16 @@ pub fn Session.run(mut s: Session, sql: str, limit: u64) -> ResultSet needs { Db
     }
 }
 
+/// True inside a transaction that someone opened on this connection.
+pub fn Session.in_transaction(mut s: Session) -> bool needs { DbSys } {
+    match s.engine {
+        // SQLite refuses a second BEGIN by itself.
+        .Sqlite => false
+        .Mysql => { let _ = s.run("DO 0", 1); s.my[0].in_tx }
+        .Postgres => !(s.pg[0].tx_status() is .Idle)
+    }
+}
+
 priv fn must(mut s: Session, sql: str) -> ResultSet needs { DbSys } fails { DbError } {
     let r = s.run(sql, 200000)
     if r.is_err() { fail DbError { message: r.error.clone() } }

@@ -316,7 +316,7 @@ priv fn query_tab(s: State, c: u64, t: u64, w: f32, h: f32, p: Pal, mut v: ui.Vi
         if !tab.running && tab.trial is .None && tab.proposal is .None && !s.conns[c].profile.read_only && tab.candidate(engine) is .Some(_) { btn_with(mut v, "try", "eye", "Rehearse", "⌥⌘↩", .Quiet, p, .Rehearse) }
         v.space()
         btn_with(mut v, "format", "text.alignleft", "Format", "", .Quiet, p, .Format)
-        btn_with(mut v, "save", "bookmark", if tab.saved_as.is_empty() { "Save" } else { "Update" }, if tab.trial is .Some(_) { "" } else { "⌘S" }, .Quiet, p, .SaveQuery)
+        btn_with(mut v, "save", "bookmark", if tab.saved_as.is_empty() { "Save" } else { "Update" }, if tab.trial is .Some(_) || tab.staged() > 0 { "" } else { "⌘S" }, .Quiet, p, .SaveQuery)
     }
     hline(mut v, "l1", p)
     if tab.proposal is .Some(q) {
@@ -333,7 +333,7 @@ priv fn query_tab(s: State, c: u64, t: u64, w: f32, h: f32, p: Pal, mut v: ui.Vi
     splitter(mut v, why_h, p)
     let rest = left - ed_h - 7.0 - 34.0
     if tab.trial is .Some(k) { trial_view(s, c, t, k, w, rest, p, mut v); return }
-    results_bar(s, tab, p, mut v)
+    results_bar(s, c, tab, p, mut v)
     let r = tab.grids[tab.at].set
     if !tab.ran || (tab.running && s.now > tab.started + 250_000_000) { waiting(mut v, rest, s, tab, p) }
     else if r.is_err() {
@@ -394,7 +394,8 @@ priv fn splitter(mut v: ui.View<Msg>, above: f32, p: Pal) {
     }
 }
 
-priv fn results_bar(s: State, tab: Tab, p: Pal, mut v: ui.View<Msg>) {
+priv fn results_bar(s: State, c: u64, tab: Tab, p: Pal, mut v: ui.View<Msg>) {
+    let g = tab.grids[tab.at]
     let r = tab.grids[tab.at].set
     v.row("results", ui.Box { h: .Fixed(34.0), align: .Center, gap: 8.0, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
         if tab.grids.len() > 1 {
@@ -413,7 +414,26 @@ priv fn results_bar(s: State, tab: Tab, p: Pal, mut v: ui.View<Msg>) {
             if r.truncated { chip(mut v, "cut", "First ${grouped(QUERY_LIMIT)} shown", p.amber) }
             txt(mut v, "ms", took(r.elapsed_us), 11.5, ui.FACE_REGULAR, p.faint)
         }
-        let _ = s
+        let n = tab.staged()
+        if !tab.error.is_empty() && !r.is_err() { line(mut v, "bad", preview(tab.error), 12.0, ui.FACE_MEDIUM, p.red) }
+        if n > 0 {
+            txt(mut v, "changed", if n == 1 { "1 row changed" } else { "$n rows changed" }, 12.0, ui.FACE_MEDIUM, p.amber)
+            btn(mut v, "discard", "Discard", .Quiet, p, .Discard)
+            btn_with(mut v, "commit", "", "Commit", "⌘S", .Primary, p, .Commit)
+        } else if g.origin is .Some(o) {
+            if tab.locked(s.conns[c].profile.read_only).is_empty() { chip(mut v, "from", "Edits ${o.info.name}", p.accent) }
+            else {
+                let why = tab.locked(s.conns[c].profile.read_only)
+                v.stack("lock", ui.Box { w: .Fixed(18.0), h: .Fixed(22.0) }) { mut v =>
+                    v.row("b", ui.Box { w: .Fixed(18.0), h: .Fixed(22.0), align: .Center, justify: .Center, style: v.style(ui.Style { hover_bg: .Some(p.hover), radius: 5.0 }) }) { mut v =>
+                        v.describe(0u8, why)
+                        sym(mut v, "i", "lock.fill", 10.0, p.faint)
+                    }
+                    let me = v.scope_id().child("b")
+                    if v.is_hovered(me) { tooltip(mut v, why, false, p) }
+                }
+            }
+        }
         // What ran, so results are never mistaken for another statement's.
         line(mut v, "sql", preview(r.sql), 11.0, ui.FACE_MONO, p.faint)
         if tab.ran && !r.is_err() && r.cols.len() > 0 { menu_btn(mut v, "export", "square.and.arrow.up", "Export", .Export, p) }

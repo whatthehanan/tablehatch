@@ -341,6 +341,7 @@ priv fn update_tab(mut s: State, c: u64, t: u64, move m: Msg, mut fx: Vec<Fx>) {
     let read_only = s.conns[c].profile.read_only
     let engine = s.conns[c].profile.engine
     let g = s.conns[c].tabs[t].at
+    seek_origin(mut s, c, t, mut fx)
     match move m {
         .PickPane(i) => s.conns[c].tabs[t].pane = match i { 0 => .Rows, 1 => .Structure, _ => .Ddl }
         .FlipFilters => {
@@ -411,13 +412,15 @@ priv fn update_tab(mut s: State, c: u64, t: u64, move m: Msg, mut fx: Vec<Fx>) {
             s.hints = []
             s.overlay = .Menu(Menu { what: .Sql, x, y })
         }
+        .AddRow | .CopyRow if s.conns[c].tabs[t].kind is .Query => s.toast("Open the table to add rows.", .Info)
         .AddRow => if unlocked(mut s, c, t) { let info = s.conns[c].tabs[t].info.clone(); s.conns[c].tabs[t].pane = .Rows; s.conns[c].tabs[t].grids[0].add_row(.None, info); s.focus = .Some(.Grid) }
         .CopyRow => if unlocked(mut s, c, t) && s.conns[c].tabs[t].grids[0].active {
             let info = s.conns[c].tabs[t].info.clone()
             let row = s.conns[c].tabs[t].grids[0].row
             s.conns[c].tabs[t].grids[0].add_row(.Some(row), info)
         }
-        .DeleteRows => if s.conns[c].tabs[t].grids[g].active && unlocked(mut s, c, t) { s.conns[c].tabs[t].grids[0].toggle_delete() }
+        .DeleteRows => if s.conns[c].tabs[t].grids[g].active && unlocked(mut s, c, t) { s.conns[c].tabs[t].grids[g].toggle_delete() }
+        .Discard if s.conns[c].tabs[t].staged() > 0 && s.conns[c].tabs[t].kind is .Query => if !s.conns[c].tabs[t].running { s.conns[c].tabs[t].grids[g].discard(); s.conns[c].tabs[t].error = "" }
         .Discard if s.conns[c].tabs[t].kind is .Query => end_trial(mut s, c, t, false, mut fx)
         .Discard => if !s.conns[c].tabs[t].running || s.conns[c].tabs[t].shape is .None { s.conns[c].tabs[t].grids[0].discard(); s.conns[c].tabs[t].shape = .None; s.conns[c].tabs[t].error = "" }
         .ColEdit(i) => if can_reshape(mut s, c, t) {
@@ -475,7 +478,16 @@ priv fn update_tab(mut s: State, c: u64, t: u64, move m: Msg, mut fx: Vec<Fx>) {
         }
         .Commit => {
             if s.conns[c].tabs[t].trial is .Some(_) { end_trial(mut s, c, t, true, mut fx); return }
-            if s.conns[c].tabs[t].kind is .Query { update_tab(mut s, c, t, .SaveQuery, mut fx); return }
+            if s.conns[c].tabs[t].kind is .Query {
+                if s.conns[c].tabs[t].grids[g].editing { finish_draft(mut s, c, t, 0, 0) }
+                if s.conns[c].tabs[t].staged() == 0 { update_tab(mut s, c, t, .SaveQuery, mut fx); return }
+                let origin = s.conns[c].tabs[t].grids[g].origin.clone()
+                if origin is .Some(o) { if !s.conns[c].tabs[t].running && free(mut s, c) {
+                    let stmts = s.conns[c].tabs[t].grids[g].changes(o.info, engine)
+                    start(mut s, c, t, move stmts, .Commit, mut fx)
+                } }
+                return
+            }
             if s.conns[c].tabs[t].shape is .Some(_) { commit_shape(mut s, c, t); return }
             if s.conns[c].tabs[t].grids[0].editing { finish_draft(mut s, c, t, 0, 0) }
             if s.conns[c].tabs[t].grids[0].pending() == 0 || s.conns[c].tabs[t].running || !free(mut s, c) { return }
@@ -491,8 +503,8 @@ priv fn update_tab(mut s: State, c: u64, t: u64, move m: Msg, mut fx: Vec<Fx>) {
         .Draft(v) => s.conns[c].tabs[t].grids[g].draft = v.clone()
         .DraftDone(dr, dc) => { finish_draft(mut s, c, t, dr, dc); s.focus = .Some(.Grid) }
         .DraftDrop => { s.conns[c].tabs[t].grids[g].editing = false; s.focus = .Some(.Grid) }
-        .SetNull => if s.conns[c].tabs[t].grids[g].active && unlocked(mut s, c, t) {
-            for r in s.conns[c].tabs[t].grids[0].selected_rows() { let col = s.conns[c].tabs[t].grids[0].col; s.conns[c].tabs[t].grids[0].set_value(r, col, .None) }
+        .SetNull => if s.conns[c].tabs[t].grids[g].active && open_cell(mut s, c, t) {
+            for r in s.conns[c].tabs[t].grids[g].selected_rows() { let col = s.conns[c].tabs[t].grids[g].col; s.conns[c].tabs[t].grids[g].set_value(r, col, .None) }
             s.focus = .Some(.Grid)
         }
         .EditCell => begin_edit(mut s, c, t, .None)
@@ -505,7 +517,7 @@ priv fn update_tab(mut s: State, c: u64, t: u64, move m: Msg, mut fx: Vec<Fx>) {
         }
         .SaveBig => {
             let was = std.mem.replace(mut s.overlay, .None)
-            if was is .Value { row, col } { if unlocked(mut s, c, t) { let text = s.value.text.clone(); s.conns[c].tabs[t].grids[0].set_value(row, col, .Some(text)) } }
+            if was is .Value { row, col } { if open_cell(mut s, c, t) { let text = s.value.text.clone(); s.conns[c].tabs[t].grids[g].set_value(row, col, .Some(text)) } }
             s.focus = .Some(.Grid)
         }
         .PickField(col) => {
@@ -543,7 +555,9 @@ priv fn update_tab(mut s: State, c: u64, t: u64, move m: Msg, mut fx: Vec<Fx>) {
             s.focus = .Some(.Editor)
         }
         .SplitDrag(y) => s.conns[c].tabs[t].split = clamp(y, 90.0, 900.0)
-        .PickResult(i) => if i < s.conns[c].tabs[t].grids.len() { s.conns[c].tabs[t].at = i; s.conns[c].tabs[t].sort = Sort {} }
+        .PickResult(i) => if i < s.conns[c].tabs[t].grids.len() && i != g {
+            if s.conns[c].tabs[t].dirty() || s.conns[c].tabs[t].running { s.toast(if s.conns[c].tabs[t].running { "Still working." } else { "Commit or discard your changes first." }, .Info); return }
+            s.conns[c].tabs[t].at = i; s.conns[c].tabs[t].sort = Sort {} }
         .Export(f) => {
             let text = exported(s, c, t, f, false)
             let base = if s.conns[c].tabs[t].kind is .Table { s.conns[c].tabs[t].table.clone() } else { "results" }
@@ -573,9 +587,9 @@ priv fn update_tab(mut s: State, c: u64, t: u64, move m: Msg, mut fx: Vec<Fx>) {
             fx.push(.Copy { text: to_csv(with_edits(grid), rows, "\t", false) })
             s.toast(if rows.len() == 1 { "Copied 1 row" } else { "Copied ${rows.len()} rows" }, .Good)
         }
-        .PasteCell(v) => if s.conns[c].tabs[t].grids[g].active && unlocked(mut s, c, t) {
-            let (row, col) = (s.conns[c].tabs[t].grids[0].row, s.conns[c].tabs[t].grids[0].col)
-            s.conns[c].tabs[t].grids[0].set_value(row, col, .Some(v.clone()))
+        .PasteCell(v) => if s.conns[c].tabs[t].grids[g].active && open_cell(mut s, c, t) {
+            let (row, col) = (s.conns[c].tabs[t].grids[g].row, s.conns[c].tabs[t].grids[g].col)
+            s.conns[c].tabs[t].grids[g].set_value(row, col, .Some(v.clone()))
         }
         _ => {}
     }
@@ -615,6 +629,46 @@ priv fn exported(s: State, c: u64, t: u64, f: Format, selection: bool) -> str {
 }
 
 /// True when rows can be edited; otherwise says why not.
+/// Whether the selected cell can be changed. Says why when it can't.
+priv fn open_cell(mut s: State, c: u64, t: u64) -> bool {
+    if !unlocked(mut s, c, t) { return false }
+    let col = s.conns[c].tabs[t].grids[s.conns[c].tabs[t].at].col
+    let why = s.conns[c].tabs[t].fixed_col(col)
+    if why.is_empty() { return true }
+    s.toast(why, .Info)
+    false
+}
+
+/// Finds out which table the shown result is from, the first time someone clicks in it.
+priv fn seek_origin(mut s: State, c: u64, t: u64, mut fx: Vec<Fx>) {
+    let at = s.conns[c].tabs[t].at
+    let g = s.conns[c].tabs[t].grids[at]
+    if !(s.conns[c].tabs[t].kind is .Query) || s.conns[c].tabs[t].trial is .Some(_) || s.conns[c].tabs[t].running || !g.active || g.seeking || g.origin is .Some(_) { return }
+    if g.set.is_err() || g.set.cols.len() == 0 || !(s.conns[c].phase is .Ready) { return }
+    let found = if s.conns[c].profile.read_only { Source { why: "This connection is read-only." } } else { read_source(g.set.sql, s.conns[c].profile.engine) }
+    if !found.why.is_empty() { s.conns[c].tabs[t].grids[at].origin = .Some(Origin { why: found.why.clone() }); return }
+    if g.scope != s.conns[c].scope { s.conns[c].tabs[t].grids[at].origin = .Some(Origin { why: STALE }); return }
+    s.conns[c].tabs[t].grids[at].seeking = true
+    ask(mut s, c, .FindTable { tab: s.conns[c].tabs[t].id, seq: s.conns[c].tabs[t].seq, at, schema: found.schema.clone(), table: found.table.clone() }, mut fx)
+}
+
+priv const STALE: str = "Run the query again to edit these rows. The table could be another one by now."
+
+priv fn on_found(mut s: State, c: u64, t: u64, seq: u64, k: u64, info: TableInfo, error: str) {
+    let at = s.conns[c].tabs[t].at
+    // Another result took its place meanwhile, or another tab of results is shown.
+    if seq != s.conns[c].tabs[t].seq || k >= s.conns[c].tabs[t].grids.len() { return }
+    let g = s.conns[c].tabs[t].grids[k]
+    if !g.seeking { return }
+    let engine = s.conns[c].profile.engine
+    let o = if g.scope != s.conns[c].scope { Origin { why: STALE } } else if error.is_empty() { match_bases(read_source(g.set.sql, engine), info, g.set.cols, engine) } else { Origin { why: error.clone() } }
+    s.conns[c].tabs[t].grids[k].seeking = false
+    s.conns[c].tabs[t].grids[k].origin = .Some(move o)
+    if std.mem.replace(mut s.conns[c].tabs[t].grids[k].eager, false) && k == at && s.overlay is .None {
+        if s.conns[c].tabs[t].locked(false).is_empty() && s.conns[c].tabs[t].fixed_col(s.conns[c].tabs[t].grids[k].col).is_empty() { begin_edit(mut s, c, t, .None) } else { s.inspector = true }
+    }
+}
+
 priv fn unlocked(mut s: State, c: u64, t: u64) -> bool {
     let why = s.conns[c].tabs[t].locked(s.conns[c].profile.read_only)
     if why.is_empty() { return true }
@@ -801,6 +855,7 @@ priv fn start_trial(mut s: State, c: u64, t: u64, mut fx: Vec<Fx>) {
     s.hints = []
     if s.conns[c].tabs[t].trial is .Some(_) { s.toast("Commit or discard this change first.", .Info); return }
     if s.conns[c].tabs[t].running { s.toast("Still running. Press ⌘. to stop it.", .Info); return }
+    if s.conns[c].tabs[t].staged() > 0 { s.toast("Commit or discard your changed rows first.", .Info); return }
     let .Some(sql) = s.conns[c].tabs[t].candidate(s.conns[c].profile.engine) else { s.toast("Put the caret in one UPDATE or DELETE to rehearse it.", .Info); return }
     if s.conns[c].profile.read_only { s.toast("This connection is read-only.", .Info); return }
     if !(s.conns[c].phase is .Ready) { s.toast("Not connected. Press ⌘R to reconnect.", .Bad); return }
@@ -998,6 +1053,18 @@ priv fn close_conn(mut s: State, c: u64, mut fx: Vec<Fx>) {
 
 priv fn ask(mut s: State, c: u64, move req: Req, mut fx: Vec<Fx>) {
     if !(s.conns[c].phase is .Ready) { return }
+    let moves = false
+    match req {
+        .Run { stmts, .. } => for q in stmts { if !keeps_names(q, s.conns[c].profile.engine) {
+            moves = true
+            // These leave the chosen schema as it is.
+            if !" create drop alter rename truncate begin start commit ".contains(" ${first_word(q, s.conns[c].profile.engine)} ") { s.conns[c].wants = "?" }
+        } }
+        .Catalog { schema } => { moves = schema != s.conns[c].wants; s.conns[c].wants = schema.clone() }
+        .Import(_) | .Reshape { .. } => moves = true
+        _ => {}
+    }
+    if moves { s.conns[c].scope = s.id() }
     s.conns[c].queued += 1
     fx.push(.Send { slot: s.conns[c].slot, req: move req })
 }
@@ -1216,9 +1283,10 @@ priv fn start(mut s: State, c: u64, t: u64, move stmts: Vec<str>, purpose: Purpo
     s.conns[c].tabs[t].running = true
     s.conns[c].tabs[t].started = s.now
     s.conns[c].tabs[t].error = ""
-    let limit = match purpose { .Query => QUERY_LIMIT, .Page => PAGE, _ => 1 }
+    let limit = match purpose { .Query => QUERY_LIMIT, .Page => if s.conns[c].tabs[t].kind is .Query { QUERY_LIMIT } else { PAGE }, _ => 1 }
     let req = Req.Run { tab: s.conns[c].tabs[t].id, seq, stmts: move stmts, limit, atomic: purpose is .Commit }
     ask(mut s, c, move req, mut fx)
+    s.conns[c].tabs[t].scope = s.conns[c].scope
 }
 
 /// Loads a page of a table tab, and its row count when `count` is set.
@@ -1306,6 +1374,8 @@ priv fn run_query(mut s: State, c: u64, t: u64, all: bool, mut fx: Vec<Fx>) {
     s.hints = []
     if s.conns[c].tabs[t].trial is .Some(_) { s.toast("Commit or discard this change first.", .Info); return }
     if s.conns[c].tabs[t].running { s.toast("Still running. Press ⌘. to stop it.", .Info); return }
+    if s.conns[c].tabs[t].grids[s.conns[c].tabs[t].at].editing { finish_draft(mut s, c, t, 0, 0) }
+    if s.conns[c].tabs[t].staged() > 0 { s.toast("Commit or discard your changed rows first.", .Info); return }
     // What an AI client wrote is always looked at before it counts.
     if s.conns[c].tabs[t].proposal is .Some(_) { start_trial(mut s, c, t, mut fx); return }
     let engine = s.conns[c].profile.engine
@@ -1367,7 +1437,7 @@ priv fn is_simple(name: str, engine: Engine) -> bool {
 priv fn begin_edit(mut s: State, c: u64, t: u64, typed: Option<str>) {
     let at = s.conns[c].tabs[t].at
     let g = s.conns[c].tabs[t].grids[at]
-    if !g.active || g.is_deleted(g.row) || !unlocked(mut s, c, t) { return }
+    if !g.active || g.is_deleted(g.row) || !open_cell(mut s, c, t) { return }
     let now = g.value(g.row, g.col) ?? ""
     let blob = g.set.cols[g.col].kind is .Blob
     if blob { s.toast("Binary values can't be edited here.", .Info); return }
@@ -1380,16 +1450,17 @@ priv fn begin_edit(mut s: State, c: u64, t: u64, typed: Option<str>) {
 }
 
 priv fn finish_draft(mut s: State, c: u64, t: u64, dr: i64, dc: i64) {
-    if !s.conns[c].tabs[t].grids[0].editing { return }
-    let g = s.conns[c].tabs[t].grids[0]
+    let at = s.conns[c].tabs[t].at
+    if !s.conns[c].tabs[t].grids[at].editing { return }
+    let g = s.conns[c].tabs[t].grids[at]
     let (row, col) = (g.row, g.col)
     let text = g.draft.clone()
     let was = g.value(row, col)
     // An untouched NULL stays NULL, and clearing anything but text means NULL.
     let next: Option<str> = if text.is_empty() && (was is .None || !(g.set.cols[col].kind is .Text)) { .None } else { .Some(text) }
-    s.conns[c].tabs[t].grids[0].editing = false
-    s.conns[c].tabs[t].grids[0].set_value(row, col, next)
-    if dr != 0 || dc != 0 { s.conns[c].tabs[t].grids[0].step(dr, dc, false) }
+    s.conns[c].tabs[t].grids[at].editing = false
+    s.conns[c].tabs[t].grids[at].set_value(row, col, next)
+    if dr != 0 || dc != 0 { s.conns[c].tabs[t].grids[at].step(dr, dc, false) }
 }
 
 priv fn on_grid(mut s: State, c: u64, t: u64, move ev: Gr, w: f32, h: f32, mut fx: Vec<Fx>) {
@@ -1407,10 +1478,13 @@ priv fn on_grid(mut s: State, c: u64, t: u64, move ev: Gr, w: f32, h: f32, mut f
             // The arrow at the end of a focused reference opens the row it points to.
             let on_arrow = g.active && g.row == row && g.col == col && s.conns[c].tabs[t].is_reference(col) && x - GUTTER_W + g.x > g.col_x(col) + g.widths[col] - 24.0
             s.conns[c].tabs[t].grids[at].select(row, col, mods.shift)
+            seek_origin(mut s, c, t, mut fx)
             if on_arrow && clicks == 1 { follow(mut s, c, t, col, mut fx); return }
             if mods.cmd { follow(mut s, c, t, col, mut fx); return }
             if clicks == 2 {
-                if s.conns[c].tabs[t].kind is .Table && x >= GUTTER_W && s.conns[c].tabs[t].locked(s.conns[c].profile.read_only).is_empty() { begin_edit(mut s, c, t, .None) }
+                let query = s.conns[c].tabs[t].kind is .Query
+                if x >= GUTTER_W && query && s.conns[c].tabs[t].grids[at].seeking { s.conns[c].tabs[t].grids[at].eager = true }
+                else if x >= GUTTER_W && s.conns[c].tabs[t].locked(s.conns[c].profile.read_only).is_empty() && s.conns[c].tabs[t].fixed_col(col).is_empty() { begin_edit(mut s, c, t, .None) }
                 else { s.inspector = true }
             }
         }
@@ -1422,6 +1496,7 @@ priv fn on_grid(mut s: State, c: u64, t: u64, move ev: Gr, w: f32, h: f32, mut f
             let col = if x < GUTTER_W { g.col } else { g.col_at(x - GUTTER_W + g.x) ?? g.col }
             // Rows that are already selected stay so, and the menu is about all of them.
             if g.is_selected(row) { s.conns[c].tabs[t].grids[at].col = col } else { s.conns[c].tabs[t].grids[at].select(row, col, false) }
+            seek_origin(mut s, c, t, mut fx)
             s.overlay = .Menu(Menu { what: .Rows, x: at_x, y: at_y })
         }
         .Drag { y } => {
@@ -1709,6 +1784,8 @@ pub fn on_reply(mut s: State, move r: Reply, mut fx: Vec<Fx>) {
             s.conns[c].error = ""
             s.conns[c].key = key
             s.conns[c].catalog = move catalog
+            s.conns[c].scope = s.id()
+            s.conns[c].wants = s.conns[c].schema()
         }
         .ConnectFailed { error } => { s.conns[c].phase = .Failed; s.conns[c].error = error.clone() }
         .Looked { found, info } => if s.importer.gen == s.conns[c].gen && s.importer.reading {
@@ -1740,8 +1817,8 @@ pub fn on_reply(mut s: State, move r: Reply, mut fx: Vec<Fx>) {
         .Rehearsed { tab, seq, trial } => on_rehearsed(mut s, c, tab, seq, move trial, mut fx)
         .Settled { tab, kept, error } => on_settled(mut s, c, tab, kept, error, mut fx)
         .Imported(done) => on_imported(mut s, c, done, mut fx)
-        .Reconnected { key } => { s.conns[c].key = key; s.toast("Reconnected to ${s.conns[c].profile.name}", .Good) }
-        .Catalog { catalog } => s.conns[c].catalog = move catalog
+        .Reconnected { key } => { s.conns[c].key = key; s.conns[c].scope = s.id(); s.toast("Reconnected to ${s.conns[c].profile.name}", .Good) }
+        .Catalog { catalog } => { s.conns[c].catalog = move catalog; if s.conns[c].wants.is_empty() { s.conns[c].wants = s.conns[c].schema() } }
         .CatalogFailed { error } => s.toast("Couldn't load the tables: $error", .Bad)
         .Described { tab, info } => if tab_ix(s, c, tab) is .Some(t) {
             // Columns moved, so the widths and the sort no longer mean anything.
@@ -1751,6 +1828,7 @@ pub fn on_reply(mut s: State, move r: Reply, mut fx: Vec<Fx>) {
             load(mut s, c, t, page, true, mut fx)
         }
         .DescribeFailed { tab, error } => if tab_ix(s, c, tab) is .Some(t) { s.conns[c].tabs[t].running = false; s.conns[c].tabs[t].error = error.clone() }
+        .FoundTable { tab, seq, at, info, error } => if tab_ix(s, c, tab) is .Some(t) { on_found(mut s, c, t, seq, at, info, error) }
         .Ran { tab, seq, results } => if tab_ix(s, c, tab) is .Some(t) { on_results(mut s, c, t, seq, move results, mut fx) }
         _ => {}
     }
@@ -1774,7 +1852,9 @@ priv fn on_results(mut s: State, c: u64, t: u64, seq: u64, move results: Vec<Res
             s.conns[c].tabs[t].error = error.clone()
             if !error.is_empty() { return }
             // Keep the widths, scroll and selection when the same columns come back.
-            let old = std.mem.replace(mut s.conns[c].tabs[t].grids[0], Grid {})
+            // For a query, this is the result that was edited, read again.
+            let at = s.conns[c].tabs[t].at
+            let old = std.mem.replace(mut s.conns[c].tabs[t].grids[at], Grid {})
             let set = results.pop() catch { _ => return }
             let same = old.set.cols.len() == set.cols.len()
             let next = Grid.of(move set, if same { old.widths.clone() } else { [] })
@@ -1782,13 +1862,26 @@ priv fn on_results(mut s: State, c: u64, t: u64, seq: u64, move results: Vec<Res
             next.view_h = old.view_h
             if same { next.scroll_to(old.x, 0.0) }
             if old.active && next.rows() > 0 { next.select(old.row, old.col, false); next.reveal() }
-            s.conns[c].tabs[t].grids = [move next]
+            next.scope = s.conns[c].tabs[t].scope
+            if same && next.scope == old.scope { next.origin = old.origin.clone() }
+            s.conns[c].tabs[t].grids[at] = move next
         }
         .Commit => {
             s.conns[c].tabs[t].running = false
             if !error.is_empty() { s.conns[c].tabs[t].error = "Nothing was changed. $error"; return }
-            s.conns[c].tabs[t].grids[0].discard()
+            let at = s.conns[c].tabs[t].at
+            // The same text could read another table by now, so what was committed is shown instead.
+            let moved = s.conns[c].tabs[t].kind is .Query && s.conns[c].tabs[t].grids[at].scope != s.conns[c].scope
+            if moved { s.conns[c].tabs[t].grids[at].settle() }
+            s.conns[c].tabs[t].grids[at].discard()
             s.toast(if n == 1 { "Committed 1 change" } else { "Committed $n changes" }, .Good)
+            if moved { return }
+            if s.conns[c].tabs[t].kind is .Query {
+                let sql = s.conns[c].tabs[t].grids[at].set.sql.clone()
+                s.conns[c].tabs[t].sort = Sort {}
+                start(mut s, c, t, [sql], .Page, mut fx)
+                return
+            }
             let page = s.conns[c].tabs[t].page
             load(mut s, c, t, page, true, mut fx)
         }
@@ -1806,7 +1899,10 @@ priv fn on_results(mut s: State, c: u64, t: u64, seq: u64, move results: Vec<Res
             fx.push(.Persist)
             let grids: Vec<Grid> = []
             let old = s.conns[c].tabs[t].grids[s.conns[c].tabs[t].at]
-            for r in results { let g = Grid.of(r.clone(), []); g.view_w = old.view_w; g.view_h = old.view_h; grids.push(move g) }
+            // Whether a statement after this one could have changed what its table's name means.
+            let after = [true for _ in results]
+            for i in 1..n { let k = n - i; after[k - 1] = after[k] && keeps_names(results[k].sql, engine) }
+            for i in 0..n { let g = Grid.of(results[i].clone(), []); g.scope = if after[i] { s.conns[c].tabs[t].scope } else { 0 }; g.view_w = old.view_w; g.view_h = old.view_h; grids.push(move g) }
             s.conns[c].tabs[t].grids = move grids
             s.conns[c].tabs[t].at = n - 1
             if reload is .Some(schema) { ask(mut s, c, .Catalog { schema: schema.clone() }, mut fx) }

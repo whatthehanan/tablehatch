@@ -59,6 +59,8 @@ pub struct Tab {
     pub at: u64 = 0
     /// Only a reply with this number is still wanted.
     pub seq: u64 = 0
+    /// The connection's scope when the last statements were sent.
+    pub scope: u64 = 0
     pub running: bool = false
     pub ran: bool = false
     pub trial: Option<Trial> = .None
@@ -85,6 +87,11 @@ pub struct Conn {
     pub search: str = ""
     /// Requests sent and not answered yet.
     pub queued: u64 = 0
+    /// Changes whenever a table's name could start to mean another table: another schema, a
+    /// temporary table, a new connection.
+    pub scope: u64 = 1
+    /// The schema asked for last, or "?" when a statement may have chosen another.
+    pub wants: str = ""
 }
 
 @derive(Copy, Eq) pub enum FormField { Name, Path, Host, Port, User, Password, Database, Ca, SshHost, SshPort, SshUser, SshKey }
@@ -403,18 +410,34 @@ pub fn Conn.schema(c: Conn) -> str { c.catalog.schema.clone() }
 
 /// Why the grid of this tab can't be edited, or "".
 pub fn Tab.locked(t: Tab, read_only: bool) -> str {
-    if t.kind is .Query { return "Query results are read-only. Open the table to edit its rows." }
+    if t.kind is .Query {
+        if t.trial is .Some(_) { return "Commit or discard this change first." }
+        let g = t.grids[t.at]
+        let .Some(o) = g.origin else { return if g.seeking { "Still looking up the table." } else { "These rows can't be edited." } }
+        if !o.why.is_empty() { return if read_only { "This connection is read-only." } else { o.why.clone() } }
+        if t.running { return "Still working." }
+        return edit_block(o.info, g, read_only, .Table)
+    }
     if !t.described { return "Still loading." }
     if t.shape is .Some(_) { return "Commit or discard your changes to the structure first." }
     edit_block(t.info, t.grids[0], read_only, t.object)
 }
+
+/// Why this column can't be edited although others can, or "".
+pub fn Tab.fixed_col(t: Tab, col: u64) -> str {
+    let g = t.grids[t.at]
+    if t.kind is .Query && g.base(col).is_empty() { "The query works this column out, so it can't be edited." } else { "" }
+}
+
+/// Staged changes to rows, not counting what a rehearsal shows.
+pub fn Tab.staged(t: Tab) -> u64 { if t.trial is .Some(_) { 0 } else { t.grids[t.at].pending() } }
 
 pub fn Tab.pages(t: Tab) -> Option<u64> {
     match t.total { .Some(n) => .Some(if n == 0 { 1 } else { (n + PAGE - 1) / PAGE }), .None => .None }
 }
 
 /// The tab holds something that closing would lose.
-pub fn Tab.dirty(t: Tab) -> bool { t.trial is .Some(_) || (t.kind is .Table && (t.grids[0].pending() > 0 || t.shape is .Some(_))) }
+pub fn Tab.dirty(t: Tab) -> bool { t.trial is .Some(_) || t.staged() > 0 || (t.kind is .Table && t.shape is .Some(_)) }
 
 /// The one statement a rehearsal would run: the selection, or what the caret is in.
 pub fn Tab.candidate(t: Tab, engine: Engine) -> Option<str> {
@@ -535,7 +558,7 @@ pub fn State.menu_entries(s: State, what: MenuOf) -> Vec<Entry> {
                 let gone = g.is_deleted(g.row)
                 if one { out.push(Entry { label: "Edit value…", note: "⇧↩", icon: "pencil", msg: .EditBig, split: true }) }
                 out.push(Entry { label: "Set to NULL", note: "⌥⌫", icon: "circle.slash", msg: .SetNull, split: !one })
-                if one { out.push(Entry { label: "Duplicate row", note: "⌘D", icon: "plus.square.on.square", msg: .CopyRow }) }
+                if one && s.conns[c].tabs[t].kind is .Table { out.push(Entry { label: "Duplicate row", note: "⌘D", icon: "plus.square.on.square", msg: .CopyRow }) }
                 out.push(Entry { label: "${if gone { "Keep" } else { "Delete" }} ${if one { "row" } else { "$n rows" }}", note: "⌫", icon: "trash", msg: .DeleteRows, danger: !gone })
             }
         }
