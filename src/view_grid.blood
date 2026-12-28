@@ -1,5 +1,5 @@
 /// The data grid. Only the visible rows and columns are declared, so size never matters.
-namespace vein
+namespace tablehatch
 
 /// Draws a tab's current grid in a `w` by `h` area.
 pub fn grid_view(s: State, c: u64, t: u64, w: f32, h: f32, p: Pal, mut v: ui.View<Msg>) {

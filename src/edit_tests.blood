@@ -1,4 +1,4 @@
-namespace vein
+namespace tablehatch
 
 priv fn typed(s: str) -> Editor {
     let e = Editor {}

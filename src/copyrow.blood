@@ -1,6 +1,6 @@
 /// Copies rows to another database, with every row they refer to. The source is only read. The
 /// target only gets new rows: one that is already there stays as it is.
-namespace vein
+namespace tablehatch
 
 /// Where copies are worked on, apart from open connections and from stopping queries.
 pub const COPY_SLOT: u64 = SLOTS + 2
@@ -173,7 +173,7 @@ priv fn fills_itself(c: ColumnInfo) -> bool { c.extra.contains("generated") && !
 priv fn plan_table(mut a: Session, mut b: Session, j: CopyJob, mut p: CopyPlan, schema: str, name: str) -> u64 needs { DbSys } fails { DbError } {
     for i in 0..p.tables.len() { if p.tables[i].schema == schema && std.text.ascii_lower_str(p.tables[i].name) == std.text.ascii_lower_str(name) { return i } }
     let info = describe(mut a, schema, name)?
-    if info.columns.len() == 0 { fail DbError { message: "Vein couldn't read the columns of $name." } }
+    if info.columns.len() == 0 { fail DbError { message: "TableHatch couldn't read the columns of $name." } }
     // On MySQL a schema is a database, whose name often differs between servers.
     let into = if j.to.engine is .Mysql && schema == j.schema && !j.to.database.is_empty() { j.to.database.clone() } else { schema.clone() }
     let there = describe(mut b, into, name)?
@@ -254,7 +254,7 @@ priv fn plan_rows(mut a: Session, mut b: Session, j: CopyJob, mut p: CopyPlan) n
     let root = plan_table(mut a, mut b, j, mut p, j.schema, j.table)?
     let keyed = false
     for c in p.tables[root].cols { if c.pk { keyed = true } }
-    if !keyed { fail DbError { message: "${j.table} has no primary key, so Vein can't tell whether a row is already there." } }
+    if !keyed { fail DbError { message: "${j.table} has no primary key, so TableHatch can't tell whether a row is already there." } }
     let todo: Vec<Want> = []
     for w in j.picks { todo.push(Want { table: root, where_sql: w.clone(), by: .None, keys: [], sqls: [] }) }
     let known: Vec<(str, u64)> = []
@@ -275,7 +275,7 @@ priv fn plan_rows(mut a: Session, mut b: Session, j: CopyJob, mut p: CopyPlan) n
                 p.notes.push("A row in ${t.name} that is referred to doesn't exist.")
                 continue
             }
-            if r.rows.len() > 1 { fail DbError { message: "More than one row in ${t.name} matches a reference, so Vein can't tell which to copy." } }
+            if r.rows.len() > 1 { fail DbError { message: "More than one row in ${t.name} matches a reference, so TableHatch can't tell which to copy." } }
             let sqls = copy_sqls(r, n, e)
             let names: Vec<str> = []
             let vals: Vec<str> = []
@@ -308,7 +308,7 @@ priv fn plan_rows(mut a: Session, mut b: Session, j: CopyJob, mut p: CopyPlan) n
                     let refs = l.refs.clone()
                     // SQLite leaves the names out when they are the primary key.
                     if refs[0].is_empty() { refs = [ c.name.clone() for c in p.tables[to].cols if c.pk ] }
-                    if refs.len() != parts.len() { fail DbError { message: "Vein couldn't follow the reference from ${t.name} to ${l.table}." } }
+                    if refs.len() != parts.len() { fail DbError { message: "TableHatch couldn't follow the reference from ${t.name} to ${l.table}." } }
                     for x in refs { if copy_col(p.tables[to], x) is .Some(i) { p.tables[to].cols[i].fixed = true; p.tables[to].cols[i].hide = false } }
                     todo.push(Want { table: to, where_sql: copy_where(refs, parts, e), by: .Some(me), keys: refs.clone(), sqls: parts.clone() })
                 } }

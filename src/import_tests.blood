@@ -1,5 +1,5 @@
 /// Reading files to import.
-namespace vein
+namespace tablehatch
 
 priv fn rows_of(text: str) -> Vec<Vec<Option<str>>> {
     let b: [u8] = text
@@ -26,7 +26,7 @@ test "csv: quotes, line breaks, empty cells and every line ending" {
     assert rows_of("name\nx\n")[1].len() == 1
 }
 
-test "csv: what Vein exports comes back the same" {
+test "csv: what TableHatch exports comes back the same" {
     let set = ResultSet { cols: [Column { name: "a" }, Column { name: "b" }], rows: [[.Some("1"), .None], [.Some(""), .Some("q\"\n,;")], [.Some(" x "), .Some("é")]] }
     let r = rows_of(to_csv(set, [0, 1, 2], ",", true))
     assert r.len() == 4

@@ -1,6 +1,6 @@
 /// The whole app without its window: messages go through `update`, and the requests it makes are
 /// served by the real worker threads against real databases.
-namespace vein
+namespace tablehatch
 
 bundle FlowSys = { DbSys, std.sys.SystemEnv }
 
@@ -77,12 +77,12 @@ priv fn edits(p: Profile, pw: str, replies: std.sync.Channel<Reply>, boxes: Vec<
     s.saved.profiles = [p.clone()]
     go(mut s, .OpenProfile(p.id.clone()), boxes, replies, pw)
     if s.conns.len() != 1 || !(s.conns[0].phase is .Ready) { return "connect: ${if s.conns.len() > 0 { s.conns[0].error.clone() } else { "" }}" }
-    go(mut s, .OpenText("drop table if exists vein_flow; create table vein_flow (id int primary key, name varchar(20) unique); insert into vein_flow values (1,'one'),(2,'two'),(3,'three');"), boxes, replies, pw)
+    go(mut s, .OpenText("drop table if exists tablehatch_flow; create table tablehatch_flow (id int primary key, name varchar(20) unique); insert into tablehatch_flow values (1,'one'),(2,'two'),(3,'three');"), boxes, replies, pw)
     go(mut s, .Run(true), boxes, replies, pw)
     if s.overlay is .Confirm(_) { go(mut s, .Yes, boxes, replies, pw) }
     if s.conns[0].tabs[0].grids.len() != 3 { return "script: ${s.conns[0].tabs[0].grids.len()} results" }
     go(mut s, .Refresh, boxes, replies, pw)
-    go(mut s, object_msg(s, 0, "vein_flow"), boxes, replies, pw)
+    go(mut s, object_msg(s, 0, "tablehatch_flow"), boxes, replies, pw)
     let t = s.conns[0].active
     if s.conns[0].tabs[t].grids[0].rows() != 3 { return "table did not open" }
     if s.conns[0].tabs[t].total != .Some(3) { return "count" }
@@ -109,7 +109,7 @@ priv fn edits(p: Profile, pw: str, replies: std.sync.Channel<Reply>, boxes: Vec<
     go(mut s, .PasteCell("three"), boxes, replies, pw)
     go(mut s, .Commit, boxes, replies, pw)
     if !s.conns[0].tabs[t].dirty() { return "a failed commit dropped the staged edits" }
-    go(mut s, .OpenText("select name from vein_flow where id = 1"), boxes, replies, pw)
+    go(mut s, .OpenText("select name from tablehatch_flow where id = 1"), boxes, replies, pw)
     go(mut s, .Run(false), boxes, replies, pw)
     let q = s.conns[0].active
     let kept = s.conns[0].tabs[q].grids[0].value(0, 0) ?? "-"
@@ -149,7 +149,7 @@ priv fn refuses(p: Profile, pw: str, replies: std.sync.Channel<Reply>, boxes: Ve
     s.saved.profiles = [Profile { read_only: true, ..p.clone() }]
     go(mut s, .OpenProfile(p.id.clone()), boxes, replies, pw)
     if !(s.conns[0].phase is .Ready) { return "connect: ${s.conns[0].error}" }
-    go(mut s, .OpenText("create table vein_no (id int)"), boxes, replies, pw)
+    go(mut s, .OpenText("create table tablehatch_no (id int)"), boxes, replies, pw)
     go(mut s, .Run(false), boxes, replies, pw)
     if s.overlay is .Confirm(_) { go(mut s, .Yes, boxes, replies, pw) }
     for x in s.conns[0].tabs[0].grids { if x.set.is_err() { return "" } }
@@ -163,7 +163,7 @@ priv fn stops_import(p: Profile, pw: str, path: str, size: u64, replies: std.syn
     let s = State {}
     s.saved.profiles = [p.clone()]
     go(mut s, .OpenProfile(p.id.clone()), boxes, replies, pw)
-    go(mut s, .OpenText("DROP TABLE IF EXISTS vein_stop; CREATE TABLE vein_stop (a int)"), boxes, replies, pw)
+    go(mut s, .OpenText("DROP TABLE IF EXISTS tablehatch_stop; CREATE TABLE tablehatch_stop (a int)"), boxes, replies, pw)
     go(mut s, .Run(true), boxes, replies, pw)
     if s.overlay is .Confirm(_) { go(mut s, .Yes, boxes, replies, pw) }
     go(mut s, .ImportFile { path: path.clone(), csv: false, table: "" }, boxes, replies, pw)
@@ -184,7 +184,7 @@ priv fn stops_import(p: Profile, pw: str, path: str, size: u64, replies: std.syn
     if !why.ends_with("Nothing was changed.") { return "error: $why" }
     rest(mut s, 0, boxes, replies, pw)
     go(mut s, .Dismiss, boxes, replies, pw)
-    go(mut s, .OpenText("select count(*) from vein_stop"), boxes, replies, pw)
+    go(mut s, .OpenText("select count(*) from tablehatch_stop"), boxes, replies, pw)
     go(mut s, .Run(false), boxes, replies, pw)
     let a = s.conns[0].active
     let n = s.conns[0].tabs[a].grids[0].value(0, 0) ?? "-"
@@ -197,11 +197,11 @@ priv fn reshapes(p: Profile, pw: str, replies: std.sync.Channel<Reply>, boxes: V
     s.saved.profiles = [p.clone()]
     let lite = p.engine is .Sqlite
     go(mut s, .OpenProfile(p.id.clone()), boxes, replies, pw)
-    go(mut s, .OpenText("DROP TABLE IF EXISTS vein_shape; CREATE TABLE vein_shape (id int primary key, a varchar(9)); INSERT INTO vein_shape VALUES (1, 'x'); DROP TABLE IF EXISTS vein_mine; CREATE TABLE vein_mine (n int);${if lite { "" } else { " BEGIN; INSERT INTO vein_mine VALUES (1);" }}"), boxes, replies, pw)
+    go(mut s, .OpenText("DROP TABLE IF EXISTS tablehatch_shape; CREATE TABLE tablehatch_shape (id int primary key, a varchar(9)); INSERT INTO tablehatch_shape VALUES (1, 'x'); DROP TABLE IF EXISTS tablehatch_mine; CREATE TABLE tablehatch_mine (n int);${if lite { "" } else { " BEGIN; INSERT INTO tablehatch_mine VALUES (1);" }}"), boxes, replies, pw)
     go(mut s, .Run(true), boxes, replies, pw)
     if s.overlay is .Confirm(_) { go(mut s, .Yes, boxes, replies, pw) }
     let q = s.conns[0].active
-    go(mut s, object_msg(s, 0, "vein_shape"), boxes, replies, pw)
+    go(mut s, object_msg(s, 0, "tablehatch_shape"), boxes, replies, pw)
     let t = s.conns[0].active
     for m in [Msg.ColEdit(1), .ColName("b"), .ColDefault("'d'"), .ColDone, .ColNew, .ColName("c"), .ColDone, .Commit] { go(mut s, m.clone(), boxes, replies, pw) }
     if !(s.overlay is .Confirm(_)) || !s.conns[0].tabs[t].dirty() { return "nothing was asked: ${s.draft_note}" }
@@ -211,7 +211,7 @@ priv fn reshapes(p: Profile, pw: str, replies: std.sync.Channel<Reply>, boxes: V
         // The transaction has read the table, so the change has to wait, and may not end it.
         if !s.conns[0].tabs[t].error.contains("open transaction") || !s.conns[0].tabs[t].dirty() { return "not refused: ${s.conns[0].tabs[t].error}" }
         go(mut s, .PickTab(q), boxes, replies, pw)
-        go(mut s, .OpenText("SELECT count(*) FROM vein_mine; ROLLBACK; SELECT count(*) FROM vein_mine"), boxes, replies, pw)
+        go(mut s, .OpenText("SELECT count(*) FROM tablehatch_mine; ROLLBACK; SELECT count(*) FROM tablehatch_mine"), boxes, replies, pw)
         go(mut s, .Run(true), boxes, replies, pw)
         let a = s.conns[0].tabs[s.conns[0].active].clone()
         if (a.grids[0].value(0, 0) ?? "-") != "1" || (a.grids[a.at].value(0, 0) ?? "-") != "0" { return "the query tab's transaction was ended" }
@@ -231,7 +231,7 @@ priv fn reshapes(p: Profile, pw: str, replies: std.sync.Channel<Reply>, boxes: V
 }
 
 priv fn mysql_profile() -> Option<(Profile, str)> needs { std.sys.Env } {
-    if live_profile("VEIN_TEST_MYSQL", .Mysql) is .Some((p, pw)) { return .Some((Profile { id: "m", name: "M", ..p.clone() }, pw.clone())) }
+    if live_profile("TABLEHATCH_TEST_MYSQL", .Mysql) is .Some((p, pw)) { return .Some((Profile { id: "m", name: "M", ..p.clone() }, pw.clone())) }
     .None
 }
 
@@ -287,7 +287,7 @@ test "flow: mysql read-only" {
 }
 
 priv fn pg_profile() -> Option<(Profile, str)> needs { std.sys.Env } {
-    if live_profile("VEIN_TEST_PG", .Postgres) is .Some((p, pw)) { return .Some((Profile { id: "p", name: "P", ..p.clone() }, pw.clone())) }
+    if live_profile("TABLEHATCH_TEST_PG", .Postgres) is .Some((p, pw)) { return .Some((Profile { id: "p", name: "P", ..p.clone() }, pw.clone())) }
     .None
 }
 
@@ -329,7 +329,7 @@ test "flow: an import that is stopped leaves nothing" {
         if mysql_profile() is .Some((p, pw)) { cases.push((p.clone(), pw.clone(), "select count(*) from information_schema.columns a, information_schema.columns b, information_schema.columns c")) }
         if pg_profile() is .Some((p, pw)) { cases.push((p.clone(), pw.clone(), "select pg_sleep(60)")) }
         for (p, pw, slow) in cases {
-            let text = "INSERT INTO vein_stop VALUES (1);\n$slow;\n"
+            let text = "INSERT INTO tablehatch_stop VALUES (1);\n$slow;\n"
             let path = put_file("stop", text)
             let said = rig(.StopsImport { path: path.clone(), size: text.len() }, p, pw)
             std.sys.Fs.remove(path) catch { _ => {} }

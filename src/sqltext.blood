@@ -1,5 +1,5 @@
 /// SQL as text: splitting scripts, quoting, highlighting, formatting. Pure, no I/O.
-namespace vein
+namespace tablehatch
 
 @derive(Copy, Eq, Show)
 pub struct Span { pub from: u64, pub to: u64 }

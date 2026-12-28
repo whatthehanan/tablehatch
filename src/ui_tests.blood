@@ -1,5 +1,5 @@
 /// The real screens, clicked and scrolled in a window that is never shown.
-namespace vein
+namespace tablehatch
 
 priv fn hear(mut s: State, move m: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
     let fx: Vec<Fx> = []

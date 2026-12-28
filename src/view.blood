@@ -1,5 +1,5 @@
 /// The window: connections on the left, then the open database's sidebar, then its tabs.
-namespace vein
+namespace tablehatch
 
 pub fn draw(s: State, mut v: ui.View<Msg>) {
     let p = pal(s.saved.light)
@@ -466,7 +466,7 @@ priv fn home(s: State, h: f32, p: Pal, mut v: ui.View<Msg>) {
 priv fn first_run(p: Pal, mut v: ui.View<Msg>) {
     let card = v.style(ui.Style { bg: .Some(p.raised.with_alpha(0.55)), radius: 10.0, border: .Some(p.line), border_w: 1.0 })
     v.col("first", ui.Box { style: card, h: .Fixed(220.0) }) { mut v =>
-        blank(mut v, 218.0, "cylinder.split.1x2", "Nothing here yet", "Open a project folder and Vein finds its databases, or add one yourself.", p) { mut v =>
+        blank(mut v, 218.0, "cylinder.split.1x2", "Nothing here yet", "Open a project folder and TableHatch finds its databases, or add one yourself.", p) { mut v =>
             btn(mut v, "project", "Open a project", .Primary, p, .OpenProject)
             btn(mut v, "new", "New connection", .Plain, p, .NewProfile)
             btn(mut v, "file", "Open a SQLite file", .Plain, p, .OpenFile)

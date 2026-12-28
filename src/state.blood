@@ -1,5 +1,5 @@
 /// Everything the window shows, and every message that can change it.
-namespace vein
+namespace tablehatch
 
 pub const PAGE: u64 = 500
 pub const QUERY_LIMIT: u64 = 5000

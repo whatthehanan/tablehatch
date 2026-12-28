@@ -1,5 +1,5 @@
 /// Editing the rows of a query: which statements allow it, and the edits themselves.
-namespace vein
+namespace tablehatch
 
 priv fn source_as(sql: str, engine: Engine) -> str {
     let s = read_source(sql, engine)
@@ -39,7 +39,7 @@ priv fn edits_result(p: Profile, pw: str, replies: std.sync.Channel<Reply>, boxe
     s.saved.profiles = [p.clone()]
     go(mut s, .OpenProfile(p.id.clone()), boxes, replies, pw)
     if s.conns.len() != 1 || !(s.conns[0].phase is .Ready) { return "not connected" }
-    go(mut s, .OpenText("drop table if exists vein_res; create table vein_res (id int primary key, name varchar(20), city varchar(20)); insert into vein_res values (1,'one','a'),(2,'two','b'),(3,'three','c'); select 1; select city as name, id as nr, name as city, id * 2 as twice from vein_res where id < 9 order by id;"), boxes, replies, pw)
+    go(mut s, .OpenText("drop table if exists tablehatch_res; create table tablehatch_res (id int primary key, name varchar(20), city varchar(20)); insert into tablehatch_res values (1,'one','a'),(2,'two','b'),(3,'three','c'); select 1; select city as name, id as nr, name as city, id * 2 as twice from tablehatch_res where id < 9 order by id;"), boxes, replies, pw)
     go(mut s, .Run(true), boxes, replies, pw)
     if s.overlay is .Confirm(_) { go(mut s, .Yes, boxes, replies, pw) }
     let g = s.conns[0].tabs[0].at
@@ -81,7 +81,7 @@ priv fn edits_result(p: Profile, pw: str, replies: std.sync.Channel<Reply>, boxe
     go(mut s, .Discard, boxes, replies, pw)
     if s.conns[0].tabs[0].dirty() { return "discard" }
     // Someone's own transaction isn't committed along with an edit.
-    go(mut s, .OpenText("begin; update vein_res set city = 'mine' where id = 3; select id, city from vein_res where id = 3;"), boxes, replies, pw)
+    go(mut s, .OpenText("begin; update tablehatch_res set city = 'mine' where id = 3; select id, city from tablehatch_res where id = 3;"), boxes, replies, pw)
     let k = s.conns[0].active
     go(mut s, .Run(true), boxes, replies, pw)
     go(mut s, cell_msg(0, 5.0 + s.conns[0].tabs[k].grids[2].widths[0]), boxes, replies, pw)
@@ -89,16 +89,16 @@ priv fn edits_result(p: Profile, pw: str, replies: std.sync.Channel<Reply>, boxe
     go(mut s, .Commit, boxes, replies, pw)
     if s.conns[0].tabs[k].error.is_empty() { return "committed inside an open transaction" }
     go(mut s, .Discard, boxes, replies, pw)
-    go(mut s, .OpenText("rollback; select id, city from vein_res where id = 3;"), boxes, replies, pw)
+    go(mut s, .OpenText("rollback; select id, city from tablehatch_res where id = 3;"), boxes, replies, pw)
     let e = s.conns[0].active
     go(mut s, .Run(true), boxes, replies, pw)
     let left = s.conns[0].tabs[e].grids[1].set.cell(0, 1)
     if left != "c" { return "after the rollback: $left" }
     // Once a name could mean another table, a result read before that isn't edited any more.
-    go(mut s, .OpenText("select id, city from vein_res;"), boxes, replies, pw)
+    go(mut s, .OpenText("select id, city from tablehatch_res;"), boxes, replies, pw)
     let o = s.conns[0].active
     go(mut s, .Run(true), boxes, replies, pw)
-    go(mut s, .OpenText("create temporary table vein_other (id int);"), boxes, replies, pw)
+    go(mut s, .OpenText("create temporary table tablehatch_other (id int);"), boxes, replies, pw)
     go(mut s, .Run(true), boxes, replies, pw)
     go(mut s, .PickTab(o), boxes, replies, pw)
     go(mut s, cell_msg(0, 5.0), boxes, replies, pw)
@@ -107,7 +107,7 @@ priv fn edits_result(p: Profile, pw: str, replies: std.sync.Channel<Reply>, boxe
     let city = 5.0 + s.conns[0].tabs[o].grids[0].widths[0]
     go(mut s, cell_msg(0, city), boxes, replies, pw)
     go(mut s, .PasteCell("late"), boxes, replies, pw)
-    go(mut s, .OpenText("drop table vein_other;"), boxes, replies, pw)
+    go(mut s, .OpenText("drop table tablehatch_other;"), boxes, replies, pw)
     go(mut s, .Run(true), boxes, replies, pw)
     if s.overlay is .Confirm(_) { go(mut s, .Yes, boxes, replies, pw) }
     go(mut s, .PickTab(o), boxes, replies, pw)
@@ -116,17 +116,17 @@ priv fn edits_result(p: Profile, pw: str, replies: std.sync.Channel<Reply>, boxe
     // Edits go to the table the rows came from, even once another schema with the same table is chosen.
     if !(p.engine is .Sqlite) {
         let home = s.conns[0].schema()
-        go(mut s, .OpenText("drop schema if exists vein_two${if p.engine is .Postgres { " cascade" } else { "" }}; create schema vein_two; create table vein_two.vein_res (id int primary key, name varchar(20), city varchar(20)); insert into vein_two.vein_res values (1, 'x', 'theirs'); select id, city from vein_res where id = 1;"), boxes, replies, pw)
+        go(mut s, .OpenText("drop schema if exists tablehatch_two${if p.engine is .Postgres { " cascade" } else { "" }}; create schema tablehatch_two; create table tablehatch_two.tablehatch_res (id int primary key, name varchar(20), city varchar(20)); insert into tablehatch_two.tablehatch_res values (1, 'x', 'theirs'); select id, city from tablehatch_res where id = 1;"), boxes, replies, pw)
         let w = s.conns[0].active
         go(mut s, .Run(true), boxes, replies, pw)
         if s.overlay is .Confirm(_) { go(mut s, .Yes, boxes, replies, pw) }
         go(mut s, cell_msg(0, 5.0 + s.conns[0].tabs[w].grids[4].widths[0]), boxes, replies, pw)
         go(mut s, .PasteCell("ours"), boxes, replies, pw)
-        go(mut s, .PickSchema("vein_two"), boxes, replies, pw)
-        if s.conns[0].schema() != "vein_two" { return "schema: ${s.conns[0].schema()}" }
+        go(mut s, .PickSchema("tablehatch_two"), boxes, replies, pw)
+        if s.conns[0].schema() != "tablehatch_two" { return "schema: ${s.conns[0].schema()}" }
         go(mut s, .Commit, boxes, replies, pw)
         if s.conns[0].tabs[w].dirty() { return "other schema: ${s.conns[0].tabs[w].error}" }
-        go(mut s, .OpenText("select (select city from $home.vein_res where id = 1), (select city from vein_two.vein_res where id = 1); drop schema vein_two${if p.engine is .Postgres { " cascade" } else { "" }};"), boxes, replies, pw)
+        go(mut s, .OpenText("select (select city from $home.tablehatch_res where id = 1), (select city from tablehatch_two.tablehatch_res where id = 1); drop schema tablehatch_two${if p.engine is .Postgres { " cascade" } else { "" }};"), boxes, replies, pw)
         let x = s.conns[0].active
         go(mut s, .Run(true), boxes, replies, pw)
         if s.overlay is .Confirm(_) { go(mut s, .Yes, boxes, replies, pw) }
@@ -136,7 +136,7 @@ priv fn edits_result(p: Profile, pw: str, replies: std.sync.Channel<Reply>, boxe
     }
     // With autocommit off, reading opens a transaction that nobody asked for.
     if p.engine is .Mysql {
-        go(mut s, .OpenText("set autocommit = 0; select id, city from vein_res where id = 1;"), boxes, replies, pw)
+        go(mut s, .OpenText("set autocommit = 0; select id, city from tablehatch_res where id = 1;"), boxes, replies, pw)
         let y = s.conns[0].active
         go(mut s, .Run(true), boxes, replies, pw)
         go(mut s, cell_msg(0, 5.0 + s.conns[0].tabs[y].grids[1].widths[0]), boxes, replies, pw)
@@ -147,7 +147,7 @@ priv fn edits_result(p: Profile, pw: str, replies: std.sync.Channel<Reply>, boxe
         go(mut s, .Run(true), boxes, replies, pw)
     }
     // A temporary table hides the real one, and a view isn't a table.
-    for made in ["create temporary table vein_res (id int primary key, name varchar(20), city varchar(20)); insert into vein_res values (1, 'temp', 'x'); select * from vein_res;", "drop table vein_res; create view vein_see as select id from vein_res; select * from vein_see;"] {
+    for made in ["create temporary table tablehatch_res (id int primary key, name varchar(20), city varchar(20)); insert into tablehatch_res values (1, 'temp', 'x'); select * from tablehatch_res;", "drop table tablehatch_res; create view tablehatch_see as select id from tablehatch_res; select * from tablehatch_see;"] {
         go(mut s, .OpenText(made.clone()), boxes, replies, pw)
         let n = s.conns[0].active
         go(mut s, .Run(true), boxes, replies, pw)
@@ -157,7 +157,7 @@ priv fn edits_result(p: Profile, pw: str, replies: std.sync.Channel<Reply>, boxe
         // PostgreSQL knows a temporary table by a schema of its own, so there it can be edited.
         if s.conns[0].tabs[n].locked(false).is_empty() && !(p.engine is .Postgres && made.starts_with("create temp")) { return "editable: $made" }
     }
-    go(mut s, .OpenText("drop view vein_see; drop table vein_res;"), boxes, replies, pw)
+    go(mut s, .OpenText("drop view tablehatch_see; drop table tablehatch_res;"), boxes, replies, pw)
     go(mut s, .Run(true), boxes, replies, pw)
     if s.overlay is .Confirm(_) { go(mut s, .Yes, boxes, replies, pw) }
     ""

@@ -6,7 +6,7 @@ Press ⌘J with a connection open, and ask about your data. The answer comes fro
 
 1. Press ⌘J. The first time, this opens the settings.
 2. Choose **OpenAI** or **OpenCode Zen**, or **Other** for any service with OpenAI's Chat Completions API. The address must start with `https://`, or be on your own Mac, such as `http://localhost:11434/v1`.
-3. Paste your key. Vein keeps it in the macOS Keychain, separately for each provider, and never shows it again.
+3. Paste your key. TableHatch keeps it in the macOS Keychain, separately for each provider, and never shows it again.
 4. Press **List models** and pick one, or type its name. The model must support tools.
 5. Press **Save**.
 

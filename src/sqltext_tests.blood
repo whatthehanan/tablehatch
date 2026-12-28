@@ -1,4 +1,4 @@
-namespace vein
+namespace tablehatch
 
 priv fn pieces(sql: str, e: Engine) -> Vec<str> {
     [slice_text(sql, s.from, s.to) for s in split(sql, e)]

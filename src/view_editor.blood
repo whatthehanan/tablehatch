@@ -1,5 +1,5 @@
 /// The text editor: line numbers, syntax colors, selection and the caret.
-namespace vein
+namespace tablehatch
 
 pub const GUT: f32 = 48.0
 pub const TOP_PAD: f32 = 8.0

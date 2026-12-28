@@ -1,6 +1,6 @@
 /// Driver tests against real engines. SQLite always runs; the servers run when their variable is
-/// set: VEIN_TEST_MYSQL="host:port:user:password:database", VEIN_TEST_PG likewise.
-namespace vein
+/// set: TABLEHATCH_TEST_MYSQL="host:port:user:password:database", TABLEHATCH_TEST_PG likewise.
+namespace tablehatch
 
 bundle LiveSys = { DbSys, std.sys.SystemEnv }
 
@@ -16,23 +16,23 @@ priv fn check_pg(p: Profile, password: str) needs { DbSys } fails { DbError } {
     let s = session_open(p, password, false)?
     defer session_close(move s)
     for sql in [
-        "drop schema if exists vein_x cascade", "create schema vein_x", "create type vein_x.mood as enum ('happy', 'sad')"
-        "create table vein_x.lines (order_id int, line int, primary key (order_id, line))", "insert into vein_x.lines values (1, 1)"
-        "create table vein_x.\"All Kinds\" (id int generated always as identity primary key, b bool, j json, jb jsonb, a int[], m vein_x.mood, u uuid, tz timestamptz, i interval, y bytea, n numeric(20,6), f float8, c money, \"Mixed Case\" text unique, g int generated always as (1 + 1) stored, o int, l int, check (n > 0), foreign key (o, l) references vein_x.lines (order_id, line) on delete cascade)"
-        "create index some_n on vein_x.\"All Kinds\" (n) where n > 3", "create materialized view vein_x.mv as select id, n from vein_x.\"All Kinds\"", "create view vein_x.v as select id from vein_x.\"All Kinds\""
+        "drop schema if exists tablehatch_x cascade", "create schema tablehatch_x", "create type tablehatch_x.mood as enum ('happy', 'sad')"
+        "create table tablehatch_x.lines (order_id int, line int, primary key (order_id, line))", "insert into tablehatch_x.lines values (1, 1)"
+        "create table tablehatch_x.\"All Kinds\" (id int generated always as identity primary key, b bool, j json, jb jsonb, a int[], m tablehatch_x.mood, u uuid, tz timestamptz, i interval, y bytea, n numeric(20,6), f float8, c money, \"Mixed Case\" text unique, g int generated always as (1 + 1) stored, o int, l int, check (n > 0), foreign key (o, l) references tablehatch_x.lines (order_id, line) on delete cascade)"
+        "create index some_n on tablehatch_x.\"All Kinds\" (n) where n > 3", "create materialized view tablehatch_x.mv as select id, n from tablehatch_x.\"All Kinds\"", "create view tablehatch_x.v as select id from tablehatch_x.\"All Kinds\""
     ] { let _ = must(mut s, sql)? }
-    let cat = load_catalog(mut s, "vein_x")?
-    expect(cat.schema == "vein_x" && cat.columns.find_index({ c => c.table == "mv" && c.columns.len() == 2 }) is .Some(_), "catalog")?
-    let d = describe(mut s, "vein_x", "All Kinds")?
+    let cat = load_catalog(mut s, "tablehatch_x")?
+    expect(cat.schema == "tablehatch_x" && cat.columns.find_index({ c => c.table == "mv" && c.columns.len() == 2 }) is .Some(_), "catalog")?
+    let d = describe(mut s, "tablehatch_x", "All Kinds")?
     for part in ["id integer GENERATED ALWAYS AS IDENTITY", "ON DELETE CASCADE", "FOREIGN KEY (o, l)", "UNIQUE (\"Mixed Case\")", "CHECK (n > 0::numeric)", "STORED", "CREATE INDEX some_n"] { expect(d.ddl.contains(part), "ddl without $part in ${d.ddl}:")? }
-    expect(describe(mut s, "vein_x", "v")?.ddl.starts_with("CREATE VIEW") && describe(mut s, "vein_x", "mv")?.ddl.starts_with("CREATE MATERIALIZED VIEW"), "view ddl")?
+    expect(describe(mut s, "tablehatch_x", "v")?.ddl.starts_with("CREATE VIEW") && describe(mut s, "tablehatch_x", "mv")?.ddl.starts_with("CREATE MATERIALIZED VIEW"), "view ddl")?
     // The DDL has to be something the server accepts back.
-    let _ = must(mut s, "drop table vein_x.\"All Kinds\" cascade")?
+    let _ = must(mut s, "drop table tablehatch_x.\"All Kinds\" cascade")?
     for part in d.ddl.split(";") { if !part.trim().is_empty() { let _ = must(mut s, part)? } }
     // Every kind of value goes in through the grid, comes back the same, and can be filtered on.
     let values = [("b", "true"), ("j", "{\"a\": 1}"), ("jb", "{\"b\": [1, 2]}"), ("a", "{1,2}"), ("m", "happy"), ("u", "56b70f5f-4831-4e50-914c-114340957f08"), ("tz", "2026-01-02 03:04:05.123456+00"), ("i", "1 day 02:00:00"), ("y", "\\xdeadbeef"), ("n", "12.500000"), ("f", "-1.5e-07"), ("c", "$$3.50"), ("Mixed Case", "it's \\ é")]
     let _ = must(mut s, "set time zone 'UTC'")?
-    let info = describe(mut s, "vein_x", "All Kinds")?
+    let info = describe(mut s, "tablehatch_x", "All Kinds")?
     let g = Grid.of(must(mut s, page_sql(info, [], Sort {}, 0, 500, .Postgres))?, [])
     g.add_row(.None, info)
     for i in 0..g.set.cols.len() { for v in values { if g.set.cols[i].name == v.0 { g.set_value(0, i, .Some(v.1.clone())) } } }
@@ -45,11 +45,11 @@ priv fn check_pg(p: Profile, password: str) needs { DbSys } fails { DbError } {
         }
     }
     // Large results stop at the limit, but every row is still computed.
-    let _ = must(mut s, "create sequence vein_x.seen")?
-    let big = s.ask("select nextval('vein_x.seen') from generate_series(1, 20000)", 10)
+    let _ = must(mut s, "create sequence tablehatch_x.seen")?
+    let big = s.ask("select nextval('tablehatch_x.seen') from generate_series(1, 20000)", 10)
     expect(big.error.is_empty() && big.rows.len() == 10 && big.truncated, "large result ${big.error}")?
-    expect(first_cell(mut s, "select last_value from vein_x.seen") == "20000", "every row runs")?
-    expect(s.ask("select g into vein_x.copy from generate_series(1, 20000) g", 10).error.is_empty(), "select into")?
+    expect(first_cell(mut s, "select last_value from tablehatch_x.seen") == "20000", "every row runs")?
+    expect(s.ask("select g into tablehatch_x.copy from generate_series(1, 20000) g", 10).error.is_empty(), "select into")?
     expect(s.ask("select 1 / (g - 15000) from generate_series(1, 20000) g", 10).error.contains("division by zero"), "late error")?
     expect(s.ask("select nope", 10).error.contains("nope") && s.ask("select 1", 10).cell(0, 0) == "1", "after an error")?
     // In a person's own transaction nothing extra is started or ended.
@@ -57,8 +57,8 @@ priv fn check_pg(p: Profile, password: str) needs { DbSys } fails { DbError } {
     expect(s.ask("select * from generate_series(1, 20000)", 10).rows.len() == 10, "in a transaction")?
     expect(s.pg[0].tx_status() is .InTx, "transaction left open")?
     let _ = must(mut s, "rollback")?
-    expect(s.ask("copy vein_x.lines to stdout", 10).is_err() && !s.dead(), "copy")?
-    let _ = must(mut s, "drop schema vein_x cascade")?
+    expect(s.ask("copy tablehatch_x.lines to stdout", 10).is_err() && !s.dead(), "copy")?
+    let _ = must(mut s, "drop schema tablehatch_x cascade")?
 }
 
 /// Fails instead of trapping, so the session is still closed.
@@ -71,35 +71,35 @@ priv fn check_engine(p: Profile, password: str, create: bool) needs { DbSys } fa
     defer session_close(move s)
     let e = p.engine
     let auto = match e { .Sqlite => "integer primary key", .Mysql => "int primary key auto_increment", .Postgres => "serial primary key" }
-    for sql in ["drop table if exists vein_items", "drop table if exists vein_groups"] { let _ = must(mut s, sql)? }
-    let _ = must(mut s, "create table vein_groups (id $auto, name varchar(40) not null)")?
-    let _ = must(mut s, "create table vein_items (id $auto, group_id int references vein_groups(id), title varchar(80) default 'x', price decimal(8,2))")?
-    let _ = must(mut s, "create unique index vein_title on vein_items (title, price)")?
-    let _ = must(mut s, "insert into vein_groups (name) values ('a'), ('b')")?
+    for sql in ["drop table if exists tablehatch_items", "drop table if exists tablehatch_groups"] { let _ = must(mut s, sql)? }
+    let _ = must(mut s, "create table tablehatch_groups (id $auto, name varchar(40) not null)")?
+    let _ = must(mut s, "create table tablehatch_items (id $auto, group_id int references tablehatch_groups(id), title varchar(80) default 'x', price decimal(8,2))")?
+    let _ = must(mut s, "create unique index tablehatch_title on tablehatch_items (title, price)")?
+    let _ = must(mut s, "insert into tablehatch_groups (name) values ('a'), ('b')")?
     let nasty = "it's \\ a \"test\" ` é 日本"
-    let ins = must(mut s, "insert into vein_items (group_id, title, price) values (1, ${quote_text(nasty, e)}, 12.50), (2, null, null)")?
+    let ins = must(mut s, "insert into tablehatch_items (group_id, title, price) values (1, ${quote_text(nasty, e)}, 12.50), (2, null, null)")?
     expect(ins.affected == 2, "check 1")?
-    let r = must(mut s, "select id, group_id, title, price from vein_items order by id")?
+    let r = must(mut s, "select id, group_id, title, price from tablehatch_items order by id")?
     expect(r.rows.len() == 2 && r.cols.len() == 4, "check 2")?
     expect(r.cell(0, 2) == nasty, "check 3")?
     expect(r.rows[1][2] is .None, "check 4")?
     expect(r.cols[3].kind is .Number, "check 5")?
-    let same = must(mut s, "update vein_items set title = ${quote_text(nasty, e)} where id = 1")?
+    let same = must(mut s, "update tablehatch_items set title = ${quote_text(nasty, e)} where id = 1")?
     expect(same.affected == 1, "check 6")?
     expect(s.run("selec nope", 10).is_err(), "check 7")?
-    let lim = s.run("select * from vein_items", 1)
+    let lim = s.run("select * from tablehatch_items", 1)
     expect(lim.rows.len() == 1 && lim.truncated, "check 8")?
     let cat = load_catalog(mut s, "")?
-    expect(cat.objects.find_index({ o => o.name == "vein_items" }) is .Some(_), "check 9")?
-    expect(cat.columns.find_index({ c => c.table == "vein_items" && c.columns.len() == 4 }) is .Some(_), "check 10")?
-    let d = describe(mut s, cat.schema, "vein_items")?
+    expect(cat.objects.find_index({ o => o.name == "tablehatch_items" }) is .Some(_), "check 9")?
+    expect(cat.columns.find_index({ c => c.table == "tablehatch_items" && c.columns.len() == 4 }) is .Some(_), "check 10")?
+    let d = describe(mut s, cat.schema, "tablehatch_items")?
     expect(d.columns.len() == 4 && d.columns[0].pk && !d.columns[1].pk, "check 11")?
-    expect(d.indexes.find_index({ i => i.name == "vein_title" && i.unique && i.columns == "title, price" }) is .Some(_), "check 12")?
-    expect(d.ddl.contains("vein_items"), "check 13")?
+    expect(d.indexes.find_index({ i => i.name == "tablehatch_title" && i.unique && i.columns == "title, price" }) is .Some(_), "check 12")?
+    expect(d.ddl.contains("tablehatch_items"), "check 13")?
     // MySQL parses but ignores inline REFERENCES.
-    if !(e is .Mysql) { expect(d.columns[1].fk_table == "vein_groups" && d.columns[1].fk_column == "id", "check 14")? }
-    let _ = must(mut s, "drop table vein_items")?
-    let _ = must(mut s, "drop table vein_groups")?
+    if !(e is .Mysql) { expect(d.columns[1].fk_table == "tablehatch_groups" && d.columns[1].fk_column == "id", "check 14")? }
+    let _ = must(mut s, "drop table tablehatch_items")?
+    let _ = must(mut s, "drop table tablehatch_groups")?
 }
 
 test "live: sqlite" {
@@ -108,7 +108,7 @@ test "live: sqlite" {
 
 test "live: mysql" {
     provide { LiveSys } {
-        if live_profile("VEIN_TEST_MYSQL", .Mysql) is .Some((p, pw)) {
+        if live_profile("TABLEHATCH_TEST_MYSQL", .Mysql) is .Some((p, pw)) {
             check_engine(p, pw, false)?
             let refused = try { let s = session_open(p, "wrong", false)?; session_close(move s); "" } catch { e => e.message.clone() }
             assert refused.contains("Access denied")
@@ -118,7 +118,7 @@ test "live: mysql" {
 
 test "live: postgres" {
     provide { LiveSys } {
-        if live_profile("VEIN_TEST_PG", .Postgres) is .Some((p, pw)) {
+        if live_profile("TABLEHATCH_TEST_PG", .Postgres) is .Some((p, pw)) {
             check_engine(p, pw, false)?
             check_pg(p, pw)?
             let refused = try { let s = session_open(p, "wrong", false)?; session_close(move s); "" } catch { e => e.message.clone() }

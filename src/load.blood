@@ -1,5 +1,5 @@
 /// Bringing a CSV file or an SQL script into a database, on a connection's own thread.
-namespace vein
+namespace tablehatch
 
 /// Files are read whole, so there is a limit.
 pub const IMPORT_MAX: u64 = 1_000_000_000
@@ -50,7 +50,7 @@ priv fn bom(b: [u8]) -> u64 { if b.len() > 2 && b[0] == 0xEF && b[1] == 0xBB && 
 /// Reads the file, or says why it can't be used.
 priv fn import_bytes(path: str) -> Vec<u8> needs { DbSys } fails { DbError } {
     let st = std.sys.Fs.stat(path) catch { _ => fail DbError { message: "Couldn't open the file." } }
-    if st.len > IMPORT_MAX { fail DbError { message: "This file is larger than 1 GB, which is too much for Vein. Use the database's own command line tool." } }
+    if st.len > IMPORT_MAX { fail DbError { message: "This file is larger than 1 GB, which is too much for TableHatch. Use the database's own command line tool." } }
     std.sys.Fs.read(path) catch { _ => fail DbError { message: "Couldn't read the file." } }
 }
 
@@ -162,7 +162,7 @@ priv fn import_csv(mut s: Session, j: Job, b: Vec<u8>, tell: |u64| -> bool) -> L
             lines.push(row_line)
         }
         if rows.len() == 0 { break }
-        out.error = quick(mut s, "SAVEPOINT vein_batch")
+        out.error = quick(mut s, "SAVEPOINT tablehatch_batch")
         if !out.error.is_empty() { break }
         let bad = quick(mut s, "$head${std.text.join(rows, ", ")}")
         out.stopped = tell(at)
@@ -170,7 +170,7 @@ priv fn import_csv(mut s: Session, j: Job, b: Vec<u8>, tell: |u64| -> bool) -> L
             out.error = bad.clone()
             if out.stopped || s.dead() { break }
             // One at a time, to find the line. A row that only failed as part of the batch stays.
-            if !quick(mut s, "ROLLBACK TO SAVEPOINT vein_batch").is_empty() { break }
+            if !quick(mut s, "ROLLBACK TO SAVEPOINT tablehatch_batch").is_empty() { break }
             for i in 0..rows.len() {
                 let one = quick(mut s, "$head${rows[i]}")
                 if !one.is_empty() { out.error = "Line ${lines[i]}: $one"; break }
@@ -180,7 +180,7 @@ priv fn import_csv(mut s: Session, j: Job, b: Vec<u8>, tell: |u64| -> bool) -> L
         }
         out.done += rows.len()
         if out.stopped { out.error = "Stopped."; break }
-        let _ = quick(mut s, "RELEASE SAVEPOINT vein_batch")
+        let _ = quick(mut s, "RELEASE SAVEPOINT tablehatch_batch")
     }
     if out.error.is_empty() { out.error = quick(mut s, "COMMIT") }
     if out.error.is_empty() { if e is .Postgres { move_counters(mut s, j) }; return out }
@@ -285,7 +285,7 @@ pub fn reshape_run(mut s: Session, info: TableInfo, stmts: Vec<str>) -> str need
         let _ = quick(mut s, "PRAGMA foreign_keys = $keys")
         let _ = quick(mut s, "PRAGMA legacy_alter_table = $old")
     }
-    bad.replace("vein_new_${info.name}", info.name)
+    bad.replace("tablehatch_new_${info.name}", info.name)
 }
 
 /// On a server this uses a connection of its own, because MySQL would commit whatever a query tab has

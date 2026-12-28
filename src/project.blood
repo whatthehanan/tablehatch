@@ -1,6 +1,6 @@
 /// Finds the databases a project uses, from the settings files in its folder. Files are read as
 /// text and never run. Nothing is saved or connected to from here.
-namespace vein
+namespace tablehatch
 
 /// One setting: its name and its value.
 pub struct Pair { pub key: str, pub value: str }
@@ -550,7 +550,7 @@ priv fn careful(f: ProjectDb) -> ProjectDb {
 pub fn scan_project(root: str) -> Scan needs { std.sys.Fs } {
     let out = Scan {}
     let kind = try { Option<std.sys.FileKind>.Some(std.sys.Fs.stat(std.sys.Fs.resolve(root)?)?.kind) } catch { _ => .None }
-    if !(kind == .Some(.Dir)) { out.error = "That isn't a folder Vein can open."; return out }
+    if !(kind == .Some(.Dir)) { out.error = "That isn't a folder TableHatch can open."; return out }
     let todo: Vec<(str, u64)> = [("", 0)]
     let done = 0u64
     let services: Vec<Service> = []
@@ -602,7 +602,7 @@ pub fn scan_project(root: str) -> Scan needs { std.sys.Fs } {
             if (low.ends_with(".db") || low.ends_with(".sqlite") || low.ends_with(".sqlite3")) && is_sqlite(path) { raw.push(ProjectDb { profile: Profile { engine: .Sqlite, path }, from: "$pre${f.name}" }) }
         }
     }
-    if done < todo.len() { out.notes.push("The folder is large, so Vein only looked through part of it.") }
+    if done < todo.len() { out.notes.push("The folder is large, so TableHatch only looked through part of it.") }
     let name = stem(if root.ends_with("/") { slice_text(root, 0, root.len() - 1) } else { root })
     for x in raw {
         if out.found.len() >= SCAN_FOUND { break }

@@ -1,12 +1,12 @@
-/// Vein, a native database client. This file owns the window, the worker threads and every side
+/// TableHatch, a native database client. This file owns the window, the worker threads and every side
 /// effect; `update` decides what should happen and `draw` shows it.
-namespace vein
+namespace tablehatch
 
 @derive(Copy, Eq) pub enum Win { Main }
 
 /// Right clicks, which Blood's window doesn't deliver by itself. See `native/right_click_mac.m`.
 pub extern service PointerSys {
-    fn watch_right_clicks() = "vein_watch_right_clicks"
+    fn watch_right_clicks() = "tablehatch_watch_right_clicks"
 }
 
 bundle AppSys = { DbSys, PointerSys, std.sys.Env, ui.WindowHost, ui.desktop.Host, ui.desktop.CredentialHost }
@@ -197,7 +197,7 @@ fn window(mut s: State, boxes: Vec<std.sync.Channel<Req>>, replies: std.sync.Cha
         let handle = r.window_handle(.Main)
         if handle != 0 { PointerSys.watch_right_clicks() }
         let going = r.next(mut s, |s, mut sh| {
-            sh.window_with(.Main, "Vein", ui.app.WindowSpec {
+            sh.window_with(.Main, "TableHatch", ui.app.WindowSpec {
                 kind: .Standard { initial_size: ui.app.Size { w: 1240.0, h: 780.0 }, min: .Some(ui.app.Size { w: 860.0, h: 520.0 }), toolbar: .Unified { sidebar_w: RAIL_W }, tabbed: true }
                 theme: if s.saved.light { .Light } else { .Dark }
                 capacity: 8192
@@ -206,7 +206,7 @@ fn window(mut s: State, boxes: Vec<std.sync.Channel<Req>>, replies: std.sync.Cha
             sh.on_quit(.Quit)
             if s.waiting() { sh.every("tick", std.time.millis(16), .Tick) }
             if s.rehearsing() { sh.every("trial", std.time.millis(1000), .Tick) }
-            // `vein mcp` is another program, and leaves its proposals in a folder.
+            // `tablehatch mcp` is another program, and leaves its proposals in a folder.
             if !shot { sh.every("inbox", std.time.millis(2000), .Inbox) }
             // Typed SQL is on disk within seconds, so a crash or a forced quit doesn't lose it either.
             if !shot && s.tabs_mark() != s.kept_mark { sh.every("tabs", std.time.millis(2000), .KeepTabs) }

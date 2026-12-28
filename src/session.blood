@@ -1,5 +1,5 @@
 /// One open database, whichever engine it is, and the catalog queries for each.
-namespace vein
+namespace tablehatch
 
 pub bundle DbSys = { SqliteSys, std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live, std.sys.Unix.Live, std.sys.SystemFs, std.sys.SystemProcess }
 
@@ -62,7 +62,7 @@ priv fn session_over(p: Profile, password: str, create: bool, via: u64) -> Sessi
             .Mysql => {
                 let fd = if via != 0 { tunnel_dial(via)? } else { dial(p.host.trim(), p.port_or_default().to_u16(), 8)? }
                 s.my.push_linear(my_connect(p, password, move fd)?)
-                // Vein escapes backslashes and quotes names with backticks, so pin the modes that change either.
+                // TableHatch escapes backslashes and quotes names with backticks, so pin the modes that change either.
                 must(mut s, "SET SESSION sql_mode = REPLACE(REPLACE(@@sql_mode, 'NO_BACKSLASH_ESCAPES', ''), 'ANSI_QUOTES', '')")?
                 if p.read_only { must(mut s, "SET SESSION TRANSACTION READ ONLY")? }
             }
@@ -72,7 +72,7 @@ priv fn session_over(p: Profile, password: str, create: bool, via: u64) -> Sessi
                     database: if p.database.is_empty() { p.user.clone() } else { p.database.clone() }
                     // The driver checks the certificate and its name here too.
                     sslmode: if p.tls { pg.SslMode.Require } else { pg.SslMode.Disable }
-                    application_name: "Vein", connect_timeout_ms: 8000
+                    application_name: "TableHatch", connect_timeout_ms: 8000
                 }
                 let roots = if p.tls { trust(p)? } else { tls.TrustStore.new() }
                 let c = if via != 0 {
@@ -174,7 +174,7 @@ pub fn Session.ask(mut s: Session, sql: str, limit: u64) -> ResultSet needs { Db
     let w = first_word(sql, .Postgres)
     if w == "copy" {
         let low = std.text.ascii_lower_str(sql)
-        if low.contains("stdin") || low.contains("stdout") { return ResultSet.failed(sql, "COPY can't read from or write to Vein. Use Export, or psql.") }
+        if low.contains("stdin") || low.contains("stdout") { return ResultSet.failed(sql, "COPY can't read from or write to TableHatch. Use Export, or psql.") }
     }
     // Inside someone's own transaction, a cursor that fails would abort it.
     if !(w == "select" || w == "with" || w == "table" || w == "values") || !(s.pg[0].tx_status() is .Idle) { return s.run(sql, limit) }
@@ -182,9 +182,9 @@ pub fn Session.ask(mut s: Session, sql: str, limit: u64) -> ResultSet needs { Db
     let t0 = std.sys.Clock.now()
     let _ = s.run("BEGIN", 1)
     // Not everything can have a cursor, such as SELECT INTO. Nothing has run yet when that shows.
-    if s.run("DECLARE vein_rows NO SCROLL CURSOR FOR $sql", 1).is_err() { let _ = s.run("ROLLBACK", 1); return s.run(sql, limit) }
-    let r = s.run("FETCH FORWARD ${limit + 1} FROM vein_rows", limit)
-    if !r.is_err() { let rest = s.run("MOVE FORWARD ALL FROM vein_rows", 1); r.error = rest.error.clone() }
+    if s.run("DECLARE tablehatch_rows NO SCROLL CURSOR FOR $sql", 1).is_err() { let _ = s.run("ROLLBACK", 1); return s.run(sql, limit) }
+    let r = s.run("FETCH FORWARD ${limit + 1} FROM tablehatch_rows", limit)
+    if !r.is_err() { let rest = s.run("MOVE FORWARD ALL FROM tablehatch_rows", 1); r.error = rest.error.clone() }
     let end = s.run(if r.is_err() { "ROLLBACK" } else { "COMMIT" }, 1)
     if !r.is_err() { r.error = end.error.clone() }
     r.sql = sql.clone()

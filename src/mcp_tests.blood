@@ -1,5 +1,5 @@
 /// The MCP messages, the read-only check, and every tool against a real SQLite file.
-namespace vein
+namespace tablehatch
 
 bundle McpTestSys = { DbSys, std.sys.SystemEnv }
 
@@ -98,7 +98,7 @@ priv fn check_tools(p: Profile) needs { DbSys } fails { DbError } {
 
 test "mcp: tools read a SQLite file and can't change it" {
     provide { McpTestSys } {
-        let dir = std.r#test.TempDir.with_prefix("vein-mcp")?
+        let dir = std.r#test.TempDir.with_prefix("tablehatch-mcp")?
         let p = Profile { engine: .Sqlite, path: std.path.join(dir.path(), "t.db") }
         let bad = try { make_items(p)?; check_tools(p)?; "" } catch { e => e.message.clone() }
         dir.close()?

@@ -1,5 +1,5 @@
 /// Plain data shared by the drivers, the background workers and the UI.
-namespace vein
+namespace tablehatch
 
 @derive(Copy, Eq, Show, std.Json)
 pub enum Engine { Sqlite, Mysql, Postgres }

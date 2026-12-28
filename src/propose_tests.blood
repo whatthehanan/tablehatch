@@ -1,5 +1,5 @@
 /// Proposals from AI clients: what may be proposed, and that nothing runs before a person says so.
-namespace vein
+namespace tablehatch
 
 test "only an update or delete, only where it's allowed" {
     let p = Profile { id: "a", name: "Shop", engine: .Mysql, ai: .Propose }
@@ -35,11 +35,11 @@ priv fn reviews(p: Profile, pw: str, replies: std.sync.Channel<Reply>, boxes: Ve
     let s = State {}
     s.saved.profiles = [Profile { ai: .Propose, ..p.clone() }]
     go(mut s, .OpenProfile(p.id.clone()), boxes, replies, pw)
-    go(mut s, .OpenText("drop table if exists vein_offer; create table vein_offer (id int primary key, v int); insert into vein_offer values (1,1),(2,2),(3,3);"), boxes, replies, pw)
+    go(mut s, .OpenText("drop table if exists tablehatch_offer; create table tablehatch_offer (id int primary key, v int); insert into tablehatch_offer values (1,1),(2,2),(3,3);"), boxes, replies, pw)
     go(mut s, .Run(true), boxes, replies, pw)
     if s.overlay is .Confirm(_) { go(mut s, .Yes, boxes, replies, pw) }
-    let q = Proposal { id: "0123456789abcdef", profile: p.id.clone(), sql: "update vein_offer set v = 9 where id = 1", reason: "Because" }
-    on_proposals(mut s, [q.clone(), Proposal { id: "0123456789abcde0", sql: "delete from vein_offer", ..q.clone() }, Proposal { id: "0123456789abcde1", profile: "gone", ..q.clone() }])
+    let q = Proposal { id: "0123456789abcdef", profile: p.id.clone(), sql: "update tablehatch_offer set v = 9 where id = 1", reason: "Because" }
+    on_proposals(mut s, [q.clone(), Proposal { id: "0123456789abcde0", sql: "delete from tablehatch_offer", ..q.clone() }, Proposal { id: "0123456789abcde1", profile: "gone", ..q.clone() }])
     if s.proposals.len() != 2 || s.toasts.len() == 0 { return "inbox" }
     go(mut s, .Review(q.id.clone()), boxes, replies, pw)
     let t = s.conns[0].active
@@ -55,14 +55,14 @@ priv fn reviews(p: Profile, pw: str, replies: std.sync.Channel<Reply>, boxes: Ve
     }
     go(mut s, .Commit, boxes, replies, pw)
     if s.conns[0].tabs[t].proposal is .Some(_) || s.proposals.len() != 1 { return "commit didn't answer it" }
-    if value_of(mut s, "select v from vein_offer where id = 1", boxes, replies, pw) != "9" { return "commit" }
+    if value_of(mut s, "select v from tablehatch_offer where id = 1", boxes, replies, pw) != "9" { return "commit" }
     go(mut s, .Review("0123456789abcde0"), boxes, replies, pw)
     go(mut s, .Rehearse, boxes, replies, pw)
     if s.conns[0].tabs[s.conns[0].active].trial is .None { return "second one" }
     let n = s.conns[0].tabs.len()
     go(mut s, .Decline("0123456789abcde0"), boxes, replies, pw)
     if s.proposals.len() != 0 || s.conns[0].tabs.len() != n - 1 || !s.conns[0].held().is_empty() { return "decline" }
-    if value_of(mut s, "select count(*) from vein_offer", boxes, replies, pw) != "3" { return "declining kept the delete" }
+    if value_of(mut s, "select count(*) from tablehatch_offer", boxes, replies, pw) != "3" { return "declining kept the delete" }
     ""
 }
 
@@ -104,19 +104,19 @@ test "the answer names what was committed, and a proposal isn't kept as a query"
 priv fn far_review(p: Profile, pw: str, replies: std.sync.Channel<Reply>, boxes: Vec<std.sync.Channel<Req>>) -> str needs { SqliteSys } {
     let mine = if p.engine is .Mysql { p.database.clone() } else { "public" }
     let made = if p.engine is .Mysql { "create database" } else { "create schema" }
-    let gone = if p.engine is .Mysql { "drop database if exists vein_far" } else { "drop schema if exists vein_far cascade" }
+    let gone = if p.engine is .Mysql { "drop database if exists tablehatch_far" } else { "drop schema if exists tablehatch_far cascade" }
     let s = State {}
     s.saved.profiles = [Profile { ai: .Propose, ..p.clone() }]
     go(mut s, .OpenProfile(p.id.clone()), boxes, replies, pw)
-    let setup = "$gone; $made vein_far;"
-    for at in [mine.clone(), "vein_far"] { setup.push(" drop table if exists $at.vein_spot; create table $at.vein_spot (id int primary key, v int); insert into $at.vein_spot values (1, 1);") }
+    let setup = "$gone; $made tablehatch_far;"
+    for at in [mine.clone(), "tablehatch_far"] { setup.push(" drop table if exists $at.tablehatch_spot; create table $at.tablehatch_spot (id int primary key, v int); insert into $at.tablehatch_spot values (1, 1);") }
     go(mut s, .OpenText(setup), boxes, replies, pw)
     go(mut s, .Run(true), boxes, replies, pw)
     if s.overlay is .Confirm(_) { go(mut s, .Yes, boxes, replies, pw) }
     go(mut s, .CloseConn, boxes, replies, pw)
     if s.overlay is .Confirm(_) { go(mut s, .Yes, boxes, replies, pw) }
     if s.conns.len() != 0 || s.kept.len() == 0 { return "disconnecting kept no tabs" }
-    let q = Proposal { id: "0123456789abcdef", profile: p.id.clone(), schema: "vein_far", sql: "update vein_spot set v = 7 where id = 1" }
+    let q = Proposal { id: "0123456789abcdef", profile: p.id.clone(), schema: "tablehatch_far", sql: "update tablehatch_spot set v = 7 where id = 1" }
     on_proposals(mut s, [q.clone()])
     // A wrong address first: the proposal has to stay.
     let good = s.saved.profiles[0].clone()
@@ -133,20 +133,20 @@ priv fn far_review(p: Profile, pw: str, replies: std.sync.Channel<Reply>, boxes:
     go(mut s, .Rehearse, boxes, replies, pw)
     if s.conns[0].tabs[t].trial is .None { return "rehearse: ${s.conns[0].tabs[t].grids[0].set.error}" }
     go(mut s, .Commit, boxes, replies, pw)
-    let one = value_of(mut s, "select v from $mine.vein_spot", boxes, replies, pw)
-    let two = value_of(mut s, "select v from vein_far.vein_spot", boxes, replies, pw)
+    let one = value_of(mut s, "select v from $mine.tablehatch_spot", boxes, replies, pw)
+    let two = value_of(mut s, "select v from tablehatch_far.tablehatch_spot", boxes, replies, pw)
     if one != "1" || two != "7" { return "a named schema: $one and $two" }
     // The sidebar shows the other one, but the proposal was written for the connection's own.
-    go(mut s, .PickSchema("vein_far"), boxes, replies, pw)
-    if s.conns[0].schema() != "vein_far" { return "the sidebar didn't switch" }
-    on_proposals(mut s, [Proposal { id: "0123456789abcde0", schema: "", sql: "update vein_spot set v = 8 where id = 1", ..q.clone() }])
+    go(mut s, .PickSchema("tablehatch_far"), boxes, replies, pw)
+    if s.conns[0].schema() != "tablehatch_far" { return "the sidebar didn't switch" }
+    on_proposals(mut s, [Proposal { id: "0123456789abcde0", schema: "", sql: "update tablehatch_spot set v = 8 where id = 1", ..q.clone() }])
     go(mut s, .Review("0123456789abcde0"), boxes, replies, pw)
     go(mut s, .Rehearse, boxes, replies, pw)
     go(mut s, .Commit, boxes, replies, pw)
-    one = value_of(mut s, "select v from $mine.vein_spot", boxes, replies, pw)
-    two = value_of(mut s, "select v from vein_far.vein_spot", boxes, replies, pw)
+    one = value_of(mut s, "select v from $mine.tablehatch_spot", boxes, replies, pw)
+    two = value_of(mut s, "select v from tablehatch_far.tablehatch_spot", boxes, replies, pw)
     if one != "8" || two != "7" { return "the connection's own schema: $one and $two" }
-    go(mut s, .OpenText("$gone; drop table $mine.vein_spot;"), boxes, replies, pw)
+    go(mut s, .OpenText("$gone; drop table $mine.tablehatch_spot;"), boxes, replies, pw)
     go(mut s, .Run(true), boxes, replies, pw)
     if s.overlay is .Confirm(_) { go(mut s, .Yes, boxes, replies, pw) }
     ""
@@ -175,11 +175,11 @@ test "mcp: the proposal tools need their arguments" {
 
 test "mcp: proposing saves a file and a log line, and leaves the database alone" {
     provide { McpTestSys } {
-        let dir = std.r#test.TempDir.with_prefix("vein-propose")?
+        let dir = std.r#test.TempDir.with_prefix("tablehatch-propose")?
         let home = std.path.join(dir.path(), "home")
         let file = std.path.join(dir.path(), "t.db")
         let bad = try {
-            let vars = std.sys.EnvMap.from([("VEIN_HOME", home.clone())])?
+            let vars = std.sys.EnvMap.from([("TABLEHATCH_HOME", home.clone())])?
             provide { std.sys.Env.Fixed(move vars) } {
                 try { check_proposing(Profile { id: "a", name: "Shop", engine: .Sqlite, path: file.clone(), ai: .Propose }, home)?; "" } catch { e => e.message.clone() }
             }
@@ -200,7 +200,7 @@ priv fn check_proposing(p: Profile, home: str) needs { DbSys, std.sys.Env } fail
     let after = std.sys.Fs.read(p.path) catch { _ => fail DbError { message: "no file" } }
     expect(before == after, "leaving the database alone")?
     expect(load_ai_log().len() == 1, "logging")?
-    expect(load_proposal("../../vein") is .None && load_proposal("") is .None, "refusing other files")?
+    expect(load_proposal("../../tablehatch") is .None && load_proposal("") is .None, "refusing other files")?
     expect(store_proposal(Proposal { answer: .Discarded, ..list[0].clone() }).is_empty() && waiting_proposals(0).len() == 0, "answering it")?
     expect(proposal_status(load_proposal(list[0].id) ?? Proposal {}).contains("discarded"), "telling the client")?
     let _ = waiting_proposals(list[0].at + 8 * 86400)
