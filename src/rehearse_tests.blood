@@ -1,0 +1,226 @@
+/// Rehearsals: what a statement is read as, and the whole path against real databases. The servers
+/// run when their variable is set, see live_tests.
+namespace vein
+
+priv fn read_as(sql: str, e: Engine) -> str {
+    let c = read_change(sql, e)
+    if !c.vague.is_empty() { return "vague: ${c.vague}" }
+    "${if c.deletes { "delete" } else { "update" }}|${c.schema}|${c.table}|${c.from}|${std.text.join(c.sets, ",")}|${c.filter}"
+}
+
+test "a change is read from its text" {
+    assert read_as("UPDATE orders SET status = 'x', total = total * 2 WHERE id < 5", .Mysql) == "update||orders|orders|status,total|WHERE id < 5"
+    assert read_as("delete from `shop`.`or``ders` as o where o.id in (select id from old limit 3) -- done", .Mysql) == "delete|shop|or`ders|`shop`.`or``ders` as o||where o.id in (select id from old limit 3)"
+    assert read_as("update only Public.\"Orders\" x set (\"A\") = 1", .Postgres) == "vague: it's written in a way Vein doesn't follow"
+    assert read_as("update only Public.\"Orders\" x set \"A\" = f(1, 2), b = 'where, from' where x.b = 1 returning *", .Postgres) == "update|public|Orders|only Public.\"Orders\" x|A,b|where x.b = 1"
+    assert read_as("update t set a = extract(year from d)", .Postgres) == "update||t|t|a|"
+    assert read_as("delete from t", .Sqlite) == "delete||t|t||"
+    assert read_as("update low_priority ignore t set t.a = 1", .Mysql) == "update||t|t|a|"
+}
+
+test "a change that isn't plain is never guessed at" {
+    for q in ["update a, b set a.x = 1", "update a join b on a.id = b.id set a.x = 1", "delete a from a join b on a.id = b.id", "delete from a using a join b on a.id = b.id", "update a set x = 1 order by id limit 3", "delete from a limit 1", "delete from a where rand() < 0.5"] {
+        assert read_as(q, .Mysql).starts_with("vague")
+    }
+    for q in ["update a set x = b.x from b where a.id = b.id", "delete from a using b where a.id = b.id", "with b as (select 1) delete from a", "update a set (x, y) = (1, 2)", "delete from a where random() < 0.5"] {
+        assert read_as(q, .Postgres).starts_with("vague")
+    }
+    assert read_as("update or replace a set x = 1", .Sqlite).starts_with("vague")
+}
+
+test "only updates and deletes are rehearsed" {
+    for q in ["update a set b = 1", "/* x */ DELETE FROM a", "with x as (select 1) update a set b = 1"] { assert can_rehearse(q, .Postgres) }
+    for q in ["select 1", "insert into a values (1)", "with x as (delete from a returning *) select * from x", "drop table a", "with x as (select 1) select 'update'", ""] { assert !can_rehearse(q, .Postgres) }
+}
+
+/// The one value a statement gives, asked for in a tab of its own that is closed again.
+priv fn value_of(mut s: State, sql: str, boxes: Vec<std.sync.Channel<Req>>, replies: std.sync.Channel<Reply>, pw: str) -> str needs { SqliteSys } {
+    go(mut s, .OpenText(sql.clone()), boxes, replies, pw)
+    go(mut s, .Run(false), boxes, replies, pw)
+    let (c, t) = s.here() ?? (0, 0)
+    let set = s.conns[c].tabs[t].grids[0].set
+    let v = if set.is_err() { set.error.clone() } else { set.cell(0, 0) }
+    go(mut s, .CloseTab(t), boxes, replies, pw)
+    v
+}
+
+/// Rehearses a statement in a new tab. Returns the error, or "".
+priv fn try_out(mut s: State, sql: str, boxes: Vec<std.sync.Channel<Req>>, replies: std.sync.Channel<Reply>, pw: str) -> str needs { SqliteSys } {
+    go(mut s, .OpenText(sql.clone()), boxes, replies, pw)
+    go(mut s, .Rehearse, boxes, replies, pw)
+    let (c, t) = s.here() ?? (0, 0)
+    let why = s.conns[c].tabs[t].grids[0].set.error.clone()
+    if why.is_empty() && s.conns[c].tabs[t].trial is .None && s.toasts.len() > 0 { s.toasts[s.toasts.len() - 1].text.clone() } else { why }
+}
+
+priv fn rehearses(p: Profile, pw: str, replies: std.sync.Channel<Reply>, boxes: Vec<std.sync.Channel<Req>>) -> str needs { SqliteSys } {
+    let lite = p.engine is .Sqlite
+    let s = State {}
+    s.saved.profiles = [p.clone()]
+    go(mut s, .OpenProfile(p.id.clone()), boxes, replies, pw)
+    let extra = if p.engine is .Mysql { "drop table if exists vein_old; create table vein_old (id int primary key, v int) engine = MyISAM; insert into vein_old values (1, 1);" } else { "" }
+    let pragma = if lite { "pragma foreign_keys = on;" } else { "" }
+    go(mut s, .OpenText("$pragma drop table if exists vein_heir; drop table if exists vein_bare; drop table if exists vein_try; create table vein_try (id int primary key, name varchar(20), v int); create table vein_heir (id int primary key, try_id int, foreign key (try_id) references vein_try (id) on delete cascade); create table vein_bare (a int); insert into vein_try values (1,'one',1),(2,'two',2),(3,'three',3); insert into vein_heir values (1,1),(2,1); insert into vein_bare values (1),(1); $extra"), boxes, replies, pw)
+    go(mut s, .Run(true), boxes, replies, pw)
+    if s.overlay is .Confirm(_) { go(mut s, .Yes, boxes, replies, pw) }
+    let last = s.conns[0].tabs[0].grids[s.conns[0].tabs[0].grids.len() - 1].set.error.clone()
+    if !last.is_empty() { return "script: $last" }
+
+    // The change moves its own rows out of its WHERE, and still both are listed.
+    let sum = "select sum(v) from vein_try"
+    let bad = try_out(mut s, "update vein_try set v = v + 10 where v < 3", boxes, replies, pw)
+    let t = s.conns[0].active
+    let .Some(k) = s.conns[0].tabs[t].trial.clone() else { return "not open: $bad" }
+    if !k.listed || k.affected != 2 || k.differ != 2 { return "listed ${k.listed} ${k.affected} ${k.differ} ${k.note}" }
+    if s.conns[0].tabs[t].grids[0].change(1, 2) != "2 → 12" || s.conns[0].tabs[t].grids[0].edits.len() != 2 { return "changes: ${s.conns[0].tabs[t].grids[0].change(1, 2)}" }
+    if !s.conns[0].tabs[t].dirty() || s.conns[0].held().is_empty() { return "an open change must hold its tab" }
+    // Nobody else sees it. SQLite has one connection, so there nothing else runs at all.
+    if lite {
+        go(mut s, .OpenText(sum.clone()), boxes, replies, pw)
+        go(mut s, .Run(false), boxes, replies, pw)
+        if s.conns[0].tabs[s.conns[0].active].ran { return "sqlite ran something next to a rehearsal" }
+        go(mut s, .CloseTab(0xffff), boxes, replies, pw)
+        go(mut s, .Refresh, boxes, replies, pw)
+        go(mut s, object_msg(s, 0, "vein_bare"), boxes, replies, pw)
+        if s.conns[0].tabs[s.conns[0].active].running || s.conns[0].tabs[s.conns[0].active].ran { return "a table loaded next to a rehearsal" }
+    } else if value_of(mut s, sum, boxes, replies, pw) != "6" { return "others see the change" }
+    else if !value_of(mut s, "insert into vein_bare values (3)", boxes, replies, pw).is_empty() || value_of(mut s, "select count(*) from vein_bare", boxes, replies, pw) != "2" { return "another tab wrote next to a rehearsal" }
+    // One at a time, and running it in its own tab waits as well.
+    let _ = try_out(mut s, "delete from vein_bare", boxes, replies, pw)
+    if s.conns[0].tabs[s.conns[0].active].trial is .Some(_) { return "two at once" }
+    go(mut s, .PickTab(t), boxes, replies, pw)
+    go(mut s, .Run(false), boxes, replies, pw)
+    if s.conns[0].tabs[t].trial is .None { return "a run replaced the rehearsal" }
+    go(mut s, .Discard, boxes, replies, pw)
+    if s.conns[0].tabs[t].trial is .Some(_) || !s.conns[0].held().is_empty() || s.conns[0].tabs[t].ran { return "discard" }
+    if lite { for x in s.conns[0].tabs { if x.kind is .Table && (!x.ran || x.grids[0].rows() != 2) { return "the table didn't load afterwards" } } }
+    if value_of(mut s, sum, boxes, replies, pw) != "6" { return "discard kept something" }
+
+    go(mut s, .PickTab(t), boxes, replies, pw)
+    go(mut s, .Rehearse, boxes, replies, pw)
+    go(mut s, .Commit, boxes, replies, pw)
+    if s.conns[0].tabs[t].grids[0].set.affected != 2 || s.conns[0].tabs[t].grids[0].set.is_err() { return "commit: ${s.conns[0].tabs[t].grids[0].set.error}" }
+    if value_of(mut s, sum, boxes, replies, pw) != "26" { return "commit kept nothing" }
+
+    // Deleted rows, and the rows that go with them.
+    let bad = try_out(mut s, "delete from vein_try where id = 1", boxes, replies, pw)
+    let t = s.conns[0].active
+    let .Some(k) = s.conns[0].tabs[t].trial.clone() else { return "delete: $bad" }
+    if s.conns[0].tabs[t].grids[0].deleted != [0u64] || k.also.is_empty() { return "delete listed ${s.conns[0].tabs[t].grids[0].deleted.len()}, also ${k.also}" }
+    // Closing the tab rolls back, after asking.
+    go(mut s, .CloseTab(t), boxes, replies, pw)
+    if !(s.overlay is .Confirm(_)) { return "closed without asking" }
+    go(mut s, .Yes, boxes, replies, pw)
+    if !s.conns[0].held().is_empty() { return "still held after closing" }
+    if value_of(mut s, "select count(*) from vein_heir", boxes, replies, pw) != "2" { return "closing kept the delete" }
+
+    // Without a primary key an update is only counted.
+    let bad = try_out(mut s, "update vein_bare set a = 2", boxes, replies, pw)
+    let t = s.conns[0].active
+    let .Some(k) = s.conns[0].tabs[t].trial.clone() else { return "bare: $bad" }
+    if k.listed || k.affected != 2 || !k.note.contains("primary key") { return "bare: ${k.note}" }
+    // Nobody answers for ten minutes.
+    s.now += REHEARSE_NS + 1000000000
+    go(mut s, .Tick, boxes, replies, pw)
+    if s.conns[0].tabs[t].trial is .Some(_) { return "never expires" }
+    if value_of(mut s, "select max(a) from vein_bare", boxes, replies, pw) != "1" { return "expiry kept it" }
+
+    let bad = try_out(mut s, "update vein_try set nope = 1", boxes, replies, pw)
+    if !bad.starts_with("Nothing was changed.") || !s.conns[0].held().is_empty() { return "a bad column: $bad" }
+    let bad = try_out(mut s, "update vein_try set id = id + 10 where id = 3", boxes, replies, pw)
+    let .Some(k) = s.conns[0].tabs[s.conns[0].active].trial.clone() else { return "key change: $bad" }
+    if k.listed || !k.note.contains("changes the primary key") { return "key change: ${k.note}" }
+    go(mut s, .Discard, boxes, replies, pw)
+
+    if p.engine is .Mysql {
+        let bad = try_out(mut s, "update vein_old set v = 2", boxes, replies, pw)
+        if !bad.contains("MyISAM") { return "MyISAM: $bad" }
+        if value_of(mut s, "select v from vein_old", boxes, replies, pw) != "1" { return "MyISAM was changed" }
+    }
+    // A transaction someone left open in a query tab.
+    go(mut s, .OpenText("begin; update vein_try set v = 0 where id = 2"), boxes, replies, pw)
+    let own = s.conns[0].tabs[s.conns[0].active].id
+    go(mut s, .Run(true), boxes, replies, pw)
+    let bad = try_out(mut s, "update vein_try set v = 5 where id = 2", boxes, replies, pw)
+    if !bad.contains("COMMIT") && !bad.contains("Commit it") { return "behind a lock: $bad" }
+    if !s.conns[0].held().is_empty() { return "held behind a lock" }
+    let _ = own
+    go(mut s, .OpenText("rollback"), boxes, replies, pw)
+    go(mut s, .Run(false), boxes, replies, pw)
+
+    // Stopping, and closing the tab, while the statement still runs.
+    let slow = match p.engine { .Sqlite => "(with recursive c(x) as (select 1 union all select x + 1 from c) select max(x) from c)", .Mysql => "sleep(60)", .Postgres => "(select 1 from pg_sleep(60))" }
+    for close in [false, true] {
+        go(mut s, .OpenText("update vein_try set v = $slow where id = 1"), boxes, replies, pw)
+        let t = s.conns[0].active
+        tell(mut s, .Rehearse, boxes, pw)
+        if !s.conns[0].tabs[t].running { return "slow one not running" }
+        if close { tell(mut s, .CloseTab(t), boxes, pw) }
+        // Asked again and again, because the slow part may not have begun.
+        while s.conns[0].trial is .Some(_) {
+            tell(mut s, .Stop, boxes, pw)
+            for _ in 0..20000000u64 {}
+            loop {
+                let .Ok(r) = replies.try_recv() else { break }
+                let fx: Vec<Fx> = []
+                on_reply(mut s, move r, mut fx)
+                perform_db(mut s, move fx, boxes, pw)
+            }
+        }
+        rest(mut s, 0, boxes, replies, pw)
+        if !close {
+            let why = std.text.ascii_lower_str(s.conns[0].tabs[t].grids[0].set.error)
+            if s.conns[0].tabs[t].running || !(why.contains("interrupted") || why.contains("canceling")) || why.contains("rollback") || why.contains("no transaction") { return "stopped: $why" }
+        }
+    }
+    if value_of(mut s, "select v from vein_try where id = 1", boxes, replies, pw) != "11" { return "stopping left a change" }
+
+    // More rows than are listed. One of the listed ones already has the new value.
+    go(mut s, .OpenText("drop table if exists vein_many; create table vein_many (id int primary key, v int); insert into vein_many values ${std.text.join(["($i, ${if i == 5 { "1" } else { "0" }})" for i in 0..1200u64], ",")}"), boxes, replies, pw)
+    go(mut s, .Run(true), boxes, replies, pw)
+    if s.overlay is .Confirm(_) { go(mut s, .Yes, boxes, replies, pw) }
+    let bad = try_out(mut s, "update vein_many set v = 1", boxes, replies, pw)
+    let t = s.conns[0].active
+    let .Some(k) = s.conns[0].tabs[t].trial.clone() else { return "many: $bad" }
+    let g = s.conns[0].tabs[t].grids[0].clone()
+    if !k.listed || k.affected != 1200 || g.rows() != 1000 || !g.set.truncated || k.differ != 999 { return "many: ${k.affected} ${g.rows()} ${k.differ} ${k.note}" }
+    go(mut s, .Commit, boxes, replies, pw)
+    if value_of(mut s, "select sum(v) from vein_many", boxes, replies, pw) != "1200" { return "many: commit" }
+
+    // Disconnecting rolls back too.
+    let bad = try_out(mut s, "delete from vein_try", boxes, replies, pw)
+    if s.conns[0].tabs[s.conns[0].active].trial is .None { return "last: $bad" }
+    go(mut s, .CloseConn, boxes, replies, pw)
+    go(mut s, .Yes, boxes, replies, pw)
+    go(mut s, .OpenProfile(p.id.clone()), boxes, replies, pw)
+    let left = value_of(mut s, "select count(*) from vein_try", boxes, replies, pw)
+    if left != "3" { return "disconnecting kept it: $left" }
+    ""
+}
+
+test "flow: rehearsing a change" {
+    provide { FlowSys, std.tasks.Tasks = std.tasks.PoolTasks } {
+        // A file, to see what is left after disconnecting.
+        let path = "${std.sys.Env.var("TMPDIR") ?? "/tmp/"}vein-rehearse-${std.sys.Clock.now()}.db"
+        let file = Profile { id: "s", name: "S", engine: .Sqlite, path }
+        let made = try { session_close(session_open(file, "", true)?); "" } catch { e => e.message.clone() }
+        assert made == ""
+        let cases: Vec<(Profile, str)> = [(move file, "")]
+        if mysql_profile() is .Some((p, pw)) { cases.push((p.clone(), pw.clone())) }
+        if pg_profile() is .Some((p, pw)) { cases.push((p.clone(), pw.clone())) }
+        for (p, pw) in cases {
+            let said = rig(.Rehearses, p, pw)
+            assert said == ""
+        }
+    }
+}
+
+test "a read-only connection rehearses nothing" {
+    let s = State {}
+    s.conns = [Conn { slot: 0, profile: Profile { read_only: true }, phase: .Ready }]
+    s.cur = .Some(0)
+    let fx: Vec<Fx> = []
+    update(mut s, .OpenText("delete from t"), mut fx)
+    update(mut s, .Rehearse, mut fx)
+    assert s.conns[0].trial is .None && s.conns[0].queued == 0
+}

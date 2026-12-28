@@ -311,15 +311,17 @@ priv fn query_tab(s: State, c: u64, t: u64, w: f32, h: f32, p: Pal, mut v: ui.Vi
         if tab.running { btn_with(mut v, "stop", "stop.fill", "Stop", "⌘.", .Danger, p, .Stop) }
         else { btn_with(mut v, "run", "play.fill", if tab.editor.has_selection() { "Run selection" } else { "Run" }, "⌘↩", .Primary, p, .Run(false)) }
         btn_with(mut v, "all", "", "Run all", "⇧⌘↩", .Quiet, p, .Run(true))
+        if !tab.running && tab.trial is .None && !s.conns[c].profile.read_only && tab.candidate(engine) is .Some(_) { btn_with(mut v, "try", "eye", "Rehearse", "⌥⌘↩", .Quiet, p, .Rehearse) }
         v.space()
         btn_with(mut v, "format", "text.alignleft", "Format", "", .Quiet, p, .Format)
-        btn_with(mut v, "save", "bookmark", if tab.saved_as.is_empty() { "Save" } else { "Update" }, "⌘S", .Quiet, p, .SaveQuery)
+        btn_with(mut v, "save", "bookmark", if tab.saved_as.is_empty() { "Save" } else { "Update" }, if tab.trial is .Some(_) { "" } else { "⌘S" }, .Quiet, p, .SaveQuery)
     }
     hline(mut v, "l1", p)
     v.col("ed", ui.Box { h: .Fixed(ed_h) }) { mut v => editor_view(tab.editor, .Some(engine), s.pressed, w, ed_h, p, mut v) }
     if !(tab.ran || tab.running) { return }
     splitter(mut v, p)
     let rest = left - ed_h - 7.0 - 34.0
+    if tab.trial is .Some(k) { trial_view(s, c, t, k, w, rest, p, mut v); return }
     results_bar(s, tab, p, mut v)
     let r = tab.grids[tab.at].set
     if !tab.ran || (tab.running && s.now > tab.started + 250_000_000) { waiting(mut v, rest, s, tab, p) }
@@ -336,6 +338,41 @@ priv fn query_tab(s: State, c: u64, t: u64, w: f32, h: f32, p: Pal, mut v: ui.Vi
         blank(mut v, rest, "checkmark.circle", if r.affected == 1 { "1 row affected" } else if r.affected > 1 { "${grouped(r.affected.to_u64())} rows affected" } else { "Done" }, "Finished in ${took(r.elapsed_us)}.", p) { mut _v => }
     } else { grid_view(s, c, t, w, rest, p, mut v) }
 }
+
+/// A change that waits for an answer: what it does, its rows, and the two ways out.
+priv fn trial_view(s: State, c: u64, t: u64, k: Trial, w: f32, h: f32, p: Pal, mut v: ui.View<Msg>) {
+    let tab = s.conns[c].tabs[t]
+    let does = if k.deletes { "deleted" } else { "changed" }
+    let what = if k.affected == 0 { "No rows match" }
+        else if k.listed && k.differ < tab.grids[0].rows() && tab.grids[0].set.truncated { "${grouped(k.differ)} of the first ${grouped(REHEARSE_ROWS)} matching rows $does" }
+        else if k.listed && k.differ < tab.grids[0].rows() { "${grouped(k.differ)} of ${grouped(k.affected)} matching rows $does" }
+        else if k.affected == 1 { "1 row $does" } else { "${grouped(k.affected)} rows $does" }
+    let bar = fill(mut v, p.amber.with_alpha(if p.dark { 0.1 } else { 0.2 }))
+    v.row("trial", ui.Box { h: .Fixed(34.0), align: .Center, gap: 8.0, pad: ui.Insets.xy(12.0, 0.0), style: bar }) { mut v =>
+        sym(mut v, "i", "lock.fill", 11.0, p.amber)
+        txt(mut v, "n", "$what${if k.table.is_empty() { "" } else { " ${if k.deletes && k.affected > 0 { "from" } else { "in" }} ${k.table}" }}, not committed yet", 12.5, ui.FACE_SEMIBOLD, p.text)
+        if tab.grids[0].set.truncated { chip(mut v, "cut", "First ${grouped(REHEARSE_ROWS)} shown", p.amber) }
+        line(mut v, "lock", if k.affected == 0 { "" } else { "Locked for others for ${waited(s.now - k.since)}" }, 11.5, ui.FACE_REGULAR, p.dim)
+        if k.ending { txt(mut v, "end", "Finishing…", 12.0, ui.FACE_REGULAR, p.dim) }
+        else {
+            btn(mut v, "drop", "Discard", .Plain, p, .Discard)
+            btn_with(mut v, "keep", "checkmark", "Commit", "⌘S", .Primary, p, .Commit)
+        }
+    }
+    hline(mut v, "rl", p)
+    let extra = if k.also.is_empty() { 0.0 } else { 28.0 }
+    if !k.also.is_empty() {
+        v.row("also", ui.Box { h: .Fixed(28.0), align: .Center, gap: 8.0, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+            sym(mut v, "i", "exclamationmark.triangle.fill", 11.0, p.amber)
+            line(mut v, "t", k.also, 12.0, ui.FACE_MEDIUM, p.text)
+        }
+    }
+    if k.listed && tab.grids[0].rows() > 0 { grid_view(s, c, t, w, h - extra, p, mut v) }
+    else { blank(mut v, h - extra, "list.bullet.rectangle", if k.affected == 0 { "Nothing would change" } else { "$what" }, if k.affected == 0 { "Discard ends the rehearsal." } else { k.note }, p) { mut _v => } }
+}
+
+/// Whole seconds, then minutes.
+priv fn waited(ns: u64) -> str { let n = ns / 1_000_000_000; if n < 60 { "$n s" } else { "${n / 60} min ${n % 60} s" } }
 
 /// The handle between the editor and the results.
 priv fn splitter(mut v: ui.View<Msg>, p: Pal) {

@@ -178,6 +178,7 @@ fn window(mut s: State, boxes: Vec<std.sync.Channel<Req>>, replies: std.sync.Cha
             sh.on_close(.Quit)
             sh.on_quit(.Quit)
             if s.waiting() { sh.every("tick", std.time.millis(16), .Tick) }
+            if s.rehearsing() { sh.every("trial", std.time.millis(1000), .Tick) }
             // Typed SQL is on disk within seconds, so a crash or a forced quit doesn't lose it either.
             if !shot && s.tabs_mark() != s.kept_mark { sh.every("tabs", std.time.millis(2000), .KeepTabs) }
         }, |_id, s, mut v| draw(s, mut v), |mut s, move m, mut cmds| {

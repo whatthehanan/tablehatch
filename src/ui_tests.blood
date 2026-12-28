@@ -274,3 +274,19 @@ test "structure changes are staged by clicking, and can be taken back" {
     update(mut s, .ColDrop(1), mut fx)
     assert s.overlay is .None && !s.conns[0].tabs[0].dirty() && fx.len() == 0
 }
+
+test "⌘↩ runs a statement and ⌥⌘↩ rehearses it, never the other way round" {
+    for opt in [false, true] {
+        let s = opened()
+        let fx: Vec<Fx> = []
+        update(mut s, .OpenText("delete from people where id = 1"), mut fx)
+        let w = ui.Scene.open_in<Msg>(1, 8192, 1240.0, 780.0)
+        let sh = ui.Window.headless(.Dark)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        // The caret is in the editor, which gets keys first.
+        tap(mut w, mut s, 700.0, 110.0)
+        w.input_with(mut s, .Key { key: .Enter, mods: ui.Mods { cmd: true, opt } }, draw, hear)
+        assert s.conns[0].tabs[1].running
+        assert (s.conns[0].trial is .Some(_)) == opt
+    }
+}

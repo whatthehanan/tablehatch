@@ -12,11 +12,11 @@ pub fn update(mut s: State, move m: Msg, mut fx: Vec<Fx>) {
     match move m {
         .Nop | .FocusNow => {}
         .Released => s.pressed = false
-        .Tick => s.toasts.retain(|t| t.until > s.now)
+        .Tick => { s.toasts.retain(|t| t.until > s.now); expire_trials(mut s, mut fx) }
         .KeepTabs => { s.keep_tabs(); fx.push(.KeepTabs { quit: false }) }
         .Quit => {
             for c in s.conns { for t in c.tabs { if t.dirty() {
-                s.overlay = .Confirm(Confirm { title: "Quit without committing?", body: "You have staged changes in ${t.title}. They haven't been written to the database.", button: "Quit", then: .Quit })
+                s.overlay = .Confirm(Confirm { title: "Quit without committing?", body: if t.trial is .Some(_) { "The change in ${t.title} hasn't been committed. Quitting rolls it back." } else { "You have staged changes in ${t.title}. They haven't been written to the database." }, button: "Quit", then: .Quit })
                 return
             } } }
             s.keep_tabs()
@@ -58,7 +58,7 @@ pub fn update(mut s: State, move m: Msg, mut fx: Vec<Fx>) {
             s.overlay = .None
             let .Some(c) = s.cur else { return }
             for t in s.conns[c].tabs { if t.dirty() {
-                s.overlay = .Confirm(Confirm { title: "Disconnect without committing?", body: "You have staged changes in ${t.title}. Disconnecting discards them.", button: "Disconnect", then: .CloseConn })
+                s.overlay = .Confirm(Confirm { title: "Disconnect without committing?", body: if t.trial is .Some(_) { "The change in ${t.title} hasn't been committed. Disconnecting rolls it back." } else { "You have staged changes in ${t.title}. Disconnecting discards them." }, button: "Disconnect", then: .CloseConn })
                 return
             } }
             close_conn(mut s, c, mut fx)
@@ -110,6 +110,7 @@ pub fn update(mut s: State, move m: Msg, mut fx: Vec<Fx>) {
             let .Some(c) = s.cur else { return }
             if !(s.conns[c].phase is .Ready) { s.toast("Not connected. Press ⌘R to reconnect.", .Bad); return }
             if s.conns[c].profile.read_only { s.toast("This connection is read-only.", .Info); return }
+            if !free(mut s, c) { return }
             fx.push(.ChooseImport { csv, table: table.clone() })
         }
         .ImportFile { path, csv, table } => {
@@ -134,6 +135,7 @@ pub fn update(mut s: State, move m: Msg, mut fx: Vec<Fx>) {
             let .Some(c) = s.importing() else { return }
             if s.importer.running || s.importer.reading || s.conns[c].profile.read_only { return }
             s.importer.error = import_problem(s.importer)
+            if s.importer.error.is_empty() { s.importer.error = s.conns[c].held() }
             if !s.importer.error.is_empty() { return }
             s.importer.running = true
             s.importer.stopping = false
@@ -213,7 +215,7 @@ pub fn update(mut s: State, move m: Msg, mut fx: Vec<Fx>) {
             let at = if i == 0xffff { s.conns[c].active } else { i }
             if at >= s.conns[c].tabs.len() { return }
             if s.conns[c].tabs[at].dirty() {
-                s.overlay = .Confirm(Confirm { title: "Close without committing?", body: "The staged changes in ${s.conns[c].tabs[at].title} will be discarded.", button: "Discard and close", then: .CloseTab { at } })
+                s.overlay = .Confirm(Confirm { title: "Close without committing?", body: if s.conns[c].tabs[at].trial is .Some(_) { "The change in ${s.conns[c].tabs[at].title} will be rolled back." } else { "The staged changes in ${s.conns[c].tabs[at].title} will be discarded." }, button: "Discard and close", then: .CloseTab { at } })
                 return
             }
             close_tab(mut s, c, at, mut fx)
@@ -230,7 +232,7 @@ pub fn update(mut s: State, move m: Msg, mut fx: Vec<Fx>) {
                 if s.conns[c].tabs[k].dirty() { kept += 1 } else { close_tab(mut s, c, k, mut fx) }
             }
             for k in 0..s.conns[c].tabs.len() { if s.conns[c].tabs[k].id == keep { update(mut s, .PickTab(k), mut fx) } }
-            if kept > 0 { s.toast("Kept the tabs with staged changes.", .Info) }
+            if kept > 0 { s.toast("Kept the tabs with uncommitted changes.", .Info) }
         }
         .NewQuery => { s.overlay = .None; new_query(mut s, "", "") }
         .OpenText(text) => { s.overlay = .None; new_query(mut s, text, "") }
@@ -340,6 +342,7 @@ priv fn update_tab(mut s: State, c: u64, t: u64, move m: Msg, mut fx: Vec<Fx>) {
             s.conns[c].tabs[t].grids[0].add_row(.Some(row), info)
         }
         .DeleteRows => if s.conns[c].tabs[t].grids[g].active && unlocked(mut s, c, t) { s.conns[c].tabs[t].grids[0].toggle_delete() }
+        .Discard if s.conns[c].tabs[t].kind is .Query => end_trial(mut s, c, t, false, mut fx)
         .Discard => if !s.conns[c].tabs[t].running || s.conns[c].tabs[t].shape is .None { s.conns[c].tabs[t].grids[0].discard(); s.conns[c].tabs[t].shape = .None; s.conns[c].tabs[t].error = "" }
         .ColEdit(i) => if can_reshape(mut s, c, t) {
             let x = s.conns[c].tabs[t].draft_shape(engine)
@@ -395,10 +398,11 @@ priv fn update_tab(mut s: State, c: u64, t: u64, move m: Msg, mut fx: Vec<Fx>) {
             stage(mut s, c, t, move x)
         }
         .Commit => {
+            if s.conns[c].tabs[t].trial is .Some(_) { end_trial(mut s, c, t, true, mut fx); return }
             if s.conns[c].tabs[t].kind is .Query { update_tab(mut s, c, t, .SaveQuery, mut fx); return }
             if s.conns[c].tabs[t].shape is .Some(_) { commit_shape(mut s, c, t); return }
             if s.conns[c].tabs[t].grids[0].editing { finish_draft(mut s, c, t, 0, 0) }
-            if s.conns[c].tabs[t].grids[0].pending() == 0 || s.conns[c].tabs[t].running { return }
+            if s.conns[c].tabs[t].grids[0].pending() == 0 || s.conns[c].tabs[t].running || !free(mut s, c) { return }
             let stmts = s.conns[c].tabs[t].grids[0].changes(s.conns[c].tabs[t].info, engine)
             start(mut s, c, t, move stmts, .Commit, mut fx)
         }
@@ -439,6 +443,10 @@ priv fn update_tab(mut s: State, c: u64, t: u64, move m: Msg, mut fx: Vec<Fx>) {
         .PickHint(i) => take_hint(mut s, c, t, i)
         .Run(all) => run_query(mut s, c, t, all, mut fx)
         .RunStatement => run_query(mut s, c, t, false, mut fx)
+        .Rehearse => {
+            if s.overlay is .Confirm(_) | .Menu(_) { s.overlay = .None }
+            start_trial(mut s, c, t, mut fx)
+        }
         .Stop => {
             if s.conns[c].queued == 0 || !(s.conns[c].phase is .Ready) { return }
             stop(mut s, c, mut fx)
@@ -538,6 +546,116 @@ priv fn unlocked(mut s: State, c: u64, t: u64) -> bool {
     false
 }
 
+// ---- rehearsing a change
+
+/// True when no rehearsal is in the way; otherwise says so.
+priv fn free(mut s: State, c: u64) -> bool {
+    let why = s.conns[c].held()
+    if why.is_empty() { return true }
+    s.toast(why, .Info)
+    false
+}
+
+priv fn start_trial(mut s: State, c: u64, t: u64, mut fx: Vec<Fx>) {
+    if !(s.conns[c].tabs[t].kind is .Query) { return }
+    s.hints = []
+    if s.conns[c].tabs[t].trial is .Some(_) { s.toast("Commit or discard this change first.", .Info); return }
+    if s.conns[c].tabs[t].running { s.toast("Still running. Press ⌘. to stop it.", .Info); return }
+    let .Some(sql) = s.conns[c].tabs[t].candidate(s.conns[c].profile.engine) else { s.toast("Put the caret in one UPDATE or DELETE to rehearse it.", .Info); return }
+    if s.conns[c].profile.read_only { s.toast("This connection is read-only.", .Info); return }
+    if !(s.conns[c].phase is .Ready) { s.toast("Not connected. Press ⌘R to reconnect.", .Bad); return }
+    if !free(mut s, c) { return }
+    let seq = Purpose.Query.tag(s.id())
+    s.conns[c].tabs[t].seq = seq
+    s.conns[c].tabs[t].running = true
+    s.conns[c].tabs[t].started = s.now
+    s.conns[c].tabs[t].error = ""
+    let tab = s.conns[c].tabs[t].id
+    s.conns[c].trial = .Some(tab)
+    ask(mut s, c, .Rehearse { tab, seq, schema: s.conns[c].schema(), sql }, mut fx)
+}
+
+priv fn end_trial(mut s: State, c: u64, t: u64, keep: bool, mut fx: Vec<Fx>) {
+    let .Some(k) = s.conns[c].tabs[t].trial.clone() else { return }
+    if k.ending { return }
+    k.ending = true
+    s.conns[c].tabs[t].trial = .Some(move k)
+    s.conns[c].tabs[t].running = true
+    s.conns[c].tabs[t].started = s.now
+    ask(mut s, c, .Settle { tab: s.conns[c].tabs[t].id, keep }, mut fx)
+}
+
+/// Rolls back what nobody answered, because its rows are locked for everyone else.
+priv fn expire_trials(mut s: State, mut fx: Vec<Fx>) {
+    for c in 0..s.conns.len() {
+        for t in 0..s.conns[c].tabs.len() {
+            let old = match s.conns[c].tabs[t].trial { .Some(k) => !k.ending && s.now > k.since + REHEARSE_NS, .None => false }
+            if old {
+                end_trial(mut s, c, t, false, mut fx)
+                s.toast("${s.conns[c].tabs[t].title} waited 10 minutes for an answer, so its change is rolled back.", .Info)
+            }
+        }
+    }
+}
+
+priv fn on_rehearsed(mut s: State, c: u64, tab: u64, seq: u64, move r: Rehearsal, mut fx: Vec<Fx>) {
+    s.conns[c].side_job = .None
+    let .Some(t) = tab_ix(s, c, tab) else {
+        // Its tab was closed meanwhile.
+        if r.open { ask(mut s, c, .Settle { tab, keep: false }, mut fx) } else { s.conns[c].trial = .None }
+        return
+    }
+    let _ = seq
+    s.conns[c].tabs[t].running = false
+    s.conns[c].tabs[t].ran = true
+    s.conns[c].tabs[t].sort = Sort {}
+    s.conns[c].tabs[t].at = 0
+    let old = s.conns[c].tabs[t].grids[0]
+    let (w, h) = (old.view_w, old.view_h)
+    if !r.open {
+        s.conns[c].trial = .None
+        s.conns[c].tabs[t].grids = [Grid.of(ResultSet.failed(r.sql, "Nothing was changed. ${r.error}"), [])]
+        return
+    }
+    let differ: Vec<u64> = r.gone.clone()
+    for x in r.edits { if differ.len() == 0 || !differ.contains(x.row) { differ.push(x.row) } }
+    let k = Trial { sql: r.sql.clone(), table: r.table.clone(), affected: r.affected, differ: differ.len(), listed: r.listed, deletes: r.deletes, note: r.note.clone(), also: r.also.clone(), since: s.now, took_us: r.before.elapsed_us }
+    let g = Grid.of(move r.before, [])
+    g.edits = move r.edits
+    g.deleted = move r.gone
+    g.view_w = w
+    g.view_h = h
+    g.fit_changes()
+    s.conns[c].tabs[t].grids = [move g]
+    s.conns[c].tabs[t].trial = .Some(move k)
+}
+
+priv fn on_settled(mut s: State, c: u64, tab: u64, kept: bool, error: str, mut fx: Vec<Fx>) {
+    s.conns[c].trial = .None
+    let table = ""
+    if tab_ix(s, c, tab) is .Some(t) {
+        s.conns[c].tabs[t].running = false
+        if std.mem.replace(mut s.conns[c].tabs[t].trial, .None) is .Some(k) {
+            table = k.table.clone()
+            let set = ResultSet { sql: k.sql.clone(), affected: k.affected.to_i64(), elapsed_us: k.took_us, error: error.clone() }
+            if kept {
+                s.saved.remember(HistoryItem { profile: s.conns[c].profile.id.clone(), sql: k.sql.clone(), at: s.epoch, ok: error.is_empty(), ms: k.took_us / 1000 })
+                fx.push(.Persist)
+            }
+            s.conns[c].tabs[t].ran = kept || !error.is_empty()
+            s.conns[c].tabs[t].grids = [Grid.of(move set, [])]
+        }
+        if error.is_empty() { s.toast(if kept { "Committed" } else { "Rolled back. Nothing was changed." }, .Good) }
+    } else if !error.is_empty() { s.toast(error, .Bad) }
+    // SQLite had to turn these away, or they show rows from before.
+    if s.conns[c].profile.engine is .Sqlite {
+        for t in 0..s.conns[c].tabs.len() {
+            let x = s.conns[c].tabs[t]
+            if x.kind is .Table && !x.dirty() && !x.running && (!x.ran || (kept && std.text.ascii_lower_str(x.table) == std.text.ascii_lower_str(table))) { describe_tab(mut s, c, t, mut fx) }
+        }
+    }
+}
+
 // ---- the structure of a table
 
 /// True when the structure can be changed; otherwise says why not.
@@ -560,7 +678,7 @@ priv fn stage(mut s: State, c: u64, t: u64, move x: Shape) {
 
 /// Shows the statements, which run on a yes.
 priv fn commit_shape(mut s: State, c: u64, t: u64) {
-    if s.conns[c].tabs[t].running { return }
+    if s.conns[c].tabs[t].running || !free(mut s, c) { return }
     let engine = s.conns[c].profile.engine
     let info = s.conns[c].tabs[t].info.clone()
     let x = s.conns[c].tabs[t].draft_shape(engine)
@@ -752,7 +870,8 @@ priv fn add_tab(mut s: State, c: u64, move t: Tab) -> u64 {
 }
 
 priv fn close_tab(mut s: State, c: u64, at: u64, mut fx: Vec<Fx>) {
-    if s.conns[c].tabs[at].running { stop(mut s, c, mut fx) }
+    if s.conns[c].tabs[at].trial is .Some(k) { if !k.ending { ask(mut s, c, .Settle { tab: s.conns[c].tabs[at].id, keep: false }, mut fx) } }
+    else if s.conns[c].tabs[at].running { stop(mut s, c, mut fx) }
     let _ = s.conns[c].tabs.remove(at) catch { _ => return }
     let a = s.conns[c].active
     if a > at || (a == at && a >= s.conns[c].tabs.len() && a > 0) { s.conns[c].active = a - 1 }
@@ -802,6 +921,10 @@ priv fn add_filter(mut s: State, c: u64, t: u64) {
 /// Sends statements for a tab. Replies to anything it sent before are ignored from here on.
 priv fn start(mut s: State, c: u64, t: u64, move stmts: Vec<str>, purpose: Purpose, mut fx: Vec<Fx>) {
     if !(s.conns[c].phase is .Ready) { s.toast("Not connected. Press ⌘R to reconnect.", .Bad); return }
+    // On a server, reading goes on. Another change could wait for the locks without end.
+    let writes = false
+    for q in stmts { if writes_rows(q, s.conns[c].profile.engine) { writes = true } }
+    if (writes || s.conns[c].profile.engine is .Sqlite) && !free(mut s, c) { return }
     let seq = purpose.tag(s.id())
     s.conns[c].tabs[t].seq = seq
     s.conns[c].tabs[t].running = true
@@ -816,6 +939,8 @@ priv fn start(mut s: State, c: u64, t: u64, move stmts: Vec<str>, purpose: Purpo
 priv fn load(mut s: State, c: u64, t: u64, page: u64, count: bool, mut fx: Vec<Fx>) {
     if s.conns[c].tabs[t].dirty() { s.toast("Commit or discard your changes first.", .Info); return }
     let engine = s.conns[c].profile.engine
+    // SQLite has one connection, so rows read now would show the change as if it were kept.
+    if engine is .Sqlite && !free(mut s, c) { s.conns[c].tabs[t].running = false; return }
     s.conns[c].tabs[t].page = page
     let sql = page_sql(s.conns[c].tabs[t].info, s.conns[c].tabs[t].filters, s.conns[c].tabs[t].sort, page, PAGE, engine)
     start(mut s, c, t, [sql], .Page, mut fx)
@@ -842,6 +967,7 @@ priv fn sort_by(mut s: State, c: u64, t: u64, i: u64, mut fx: Vec<Fx>) {
 /// Sorts by column `i`: a table in the database, and a query's results right here.
 priv fn sort_as(mut s: State, c: u64, t: u64, i: u64, move by: Sort, mut fx: Vec<Fx>) {
     if s.conns[c].tabs[t].dirty() { s.toast("Commit or discard your changes first.", .Info); return }
+    if s.conns[c].tabs[t].kind is .Table && s.conns[c].profile.engine is .Sqlite && !free(mut s, c) { return }
     let desc = by.desc
     s.conns[c].tabs[t].sort = move by
     if s.conns[c].tabs[t].kind is .Table { load(mut s, c, t, 0, false, mut fx) }
@@ -892,6 +1018,7 @@ priv fn follow(mut s: State, c: u64, t: u64, col: u64, mut fx: Vec<Fx>) {
 priv fn run_query(mut s: State, c: u64, t: u64, all: bool, mut fx: Vec<Fx>) {
     if !(s.conns[c].tabs[t].kind is .Query) { load(mut s, c, t, s.conns[c].tabs[t].page, true, mut fx); return }
     s.hints = []
+    if s.conns[c].tabs[t].trial is .Some(_) { s.toast("Commit or discard this change first.", .Info); return }
     if s.conns[c].tabs[t].running { s.toast("Still running. Press ⌘. to stop it.", .Info); return }
     let engine = s.conns[c].profile.engine
     let ed = s.conns[c].tabs[t].editor
@@ -904,7 +1031,9 @@ priv fn run_query(mut s: State, c: u64, t: u64, all: bool, mut fx: Vec<Fx>) {
     let why = ""
     for q in stmts { if why.is_empty() { why = danger(q, engine) } }
     if !why.is_empty() {
-        s.overlay = .Confirm(Confirm { title: "Run this on ${s.conns[c].profile.name}?", body: why, button: "Run anyway", then: .Run { stmts: move stmts } })
+        // The dialog offers a rehearsal when that would run the same statement.
+        let same = stmts.len() == 1 && !s.conns[c].profile.read_only && s.conns[c].tabs[t].candidate(engine) == .Some(stmts[0].clone())
+        s.overlay = .Confirm(Confirm { title: "Run this on ${s.conns[c].profile.name}?", body: why, button: "Run anyway", then: .Run { stmts: move stmts }, rehearse: same })
         return
     }
     start(mut s, c, t, move stmts, .Query, mut fx)
@@ -1278,7 +1407,7 @@ pub fn on_reply(mut s: State, move r: Reply, mut fx: Vec<Fx>) {
     let found: Option<u64> = .None
     for i in 0..s.conns.len() { if s.conns[i].slot == r.slot && s.conns[i].gen == r.gen { found = .Some(i) } }
     let .Some(c) = found else { return }
-    if !(r.body is .Reconnected { .. } | .ImportOn { .. } | .ImportAt { .. } | .ReshapeOn { .. }) && s.conns[c].queued > 0 { s.conns[c].queued -= 1 }
+    if !(r.body is .Reconnected { .. } | .ImportOn { .. } | .ImportAt { .. } | .ReshapeOn { .. } | .RehearseOn { .. }) && s.conns[c].queued > 0 { s.conns[c].queued -= 1 }
     match move r.body {
         .Connected { key, catalog } => {
             s.conns[c].phase = .Ready
@@ -1312,6 +1441,9 @@ pub fn on_reply(mut s: State, move r: Reply, mut fx: Vec<Fx>) {
             ask(mut s, c, .Catalog { schema: s.conns[c].schema() }, mut fx)
             describe_tab(mut s, c, t, mut fx)
         }
+        .RehearseOn { key } => s.conns[c].side_job = .Some(key)
+        .Rehearsed { tab, seq, trial } => on_rehearsed(mut s, c, tab, seq, move trial, mut fx)
+        .Settled { tab, kept, error } => on_settled(mut s, c, tab, kept, error, mut fx)
         .Imported(done) => on_imported(mut s, c, done, mut fx)
         .Reconnected { key } => { s.conns[c].key = key; s.toast("Reconnected to ${s.conns[c].profile.name}", .Good) }
         .Catalog { catalog } => s.conns[c].catalog = move catalog

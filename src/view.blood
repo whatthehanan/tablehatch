@@ -57,6 +57,7 @@ priv fn shortcuts(s: State, mut v: ui.View<Msg>) {
     v.key(.Tab, ui.Mods { ctrl: true, shift: true }, .StepTab(-1))
     v.key(.Enter, cmd, .Run(false))
     v.key(.Enter, both, .Run(true))
+    v.key(.Enter, ui.Mods { cmd: true, opt: true }, .Rehearse)
     for i in 0..9u64 { v.key(.Char { ch: 49u32 + i.to_u32() }, cmd, .PickTab(i)) }
 }
 

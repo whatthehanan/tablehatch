@@ -175,8 +175,8 @@ priv fn hints(s: State, w: f32, h: f32, p: Pal, mut v: ui.View<Msg>) {
 
 priv fn keys_help(w: f32, p: Pal, mut v: ui.View<Msg>) {
     let rows: Vec<(str, str)> = [
-        ("Search everything", "⌘K"), ("New query", "⌘T"), ("Run statement", "⌘↩"), ("Run all", "⇧⌘↩"), ("Stop", "⌘."), ("Close tab", "⌘W"), ("Next or previous tab", "⇧⌘]  ⇧⌘["), ("Go to tab 1–9", "⌘1 … ⌘9"), ("Refresh", "⌘R"), ("New connection", "⌘N"), ("Open SQLite file", "⌘O")
-        ("Filter rows", "⌘F"), ("Edit cell", "↩ or type"), ("Edit in a larger box", "⇧↩"), ("Set to NULL", "⌥⌫"), ("Delete rows", "⌫"), ("Duplicate row", "⌘D"), ("Commit changes or save query", "⌘S"), ("Row details", "Space or ⌘I"), ("Open the referenced row", "⌘ click"), ("Menu for what you click", "Right-click"), ("Comment lines", "⌘/")
+        ("Search everything", "⌘K"), ("New query", "⌘T"), ("Run statement", "⌘↩"), ("Run all", "⇧⌘↩"), ("Rehearse a change", "⌥⌘↩"), ("Stop", "⌘."), ("Close tab", "⌘W"), ("Next or previous tab", "⇧⌘]  ⇧⌘["), ("Go to tab 1–9", "⌘1 … ⌘9"), ("Refresh", "⌘R"), ("New connection", "⌘N"), ("Open SQLite file", "⌘O")
+        ("Filter rows", "⌘F"), ("Edit cell", "↩ or type"), ("Edit in a larger box", "⇧↩"), ("Set to NULL", "⌥⌫"), ("Delete rows", "⌫"), ("Duplicate row", "⌘D"), ("Commit changes or save query", "⌘S"), ("Undo typing", "⌘Z"), ("Row details", "Space or ⌘I"), ("Open the referenced row", "⌘ click"), ("Menu for what you click", "Right-click"), ("Comment lines", "⌘/")
     ]
     sheet(mut v, 660.0, w, p) { mut v => key_card(rows, p, mut v) }
 }
@@ -213,7 +213,7 @@ priv fn hint_rows(s: State, p: Pal, mut v: ui.View<Msg>) {
 priv fn key_columns(rows: Vec<(str, str)>, p: Pal, mut v: ui.View<Msg>) {
     for k in 0..2u64 {
         v.col_ix(k, ui.Box { gap: 0.0 }) { mut v =>
-            for i in k * 11..(k + 1) * 11 {
+            for i in k * 12..std.num.min((k + 1) * 12, rows.len()) {
                 v.row_ix(i, ui.Box { h: .Fixed(27.0), align: .Center }) { mut v =>
                     line(mut v, "a", rows[i].0, 12.5, ui.FACE_REGULAR, p.dim)
                     txt(mut v, "b", rows[i].1, 12.5, ui.FACE_MEDIUM, p.text)
@@ -332,6 +332,7 @@ priv fn confirm_card(k: Confirm, p: Pal, mut v: ui.View<Msg>) {
     }
     buttons(mut v) { mut v =>
         btn(mut v, "no", "Cancel", .Plain, p, .Dismiss)
+        if k.rehearse { btn(mut v, "try", "Rehearse", .Plain, p, .Rehearse) }
         btn(mut v, "yes", k.button, if k.button == "Change table" { .Primary } else { .Danger }, p, .Yes)
     }
 }
