@@ -72,7 +72,7 @@ pub fn editor_view(e: Editor, sql: Option<Engine>, pressed: bool, w: f32, h: f32
                 .Move => if pressed { .Send(.Editor(.Drag { line: row, col: cell }, ev.rect.w, ev.rect.h)) } else { .Pass }
                 .Up { .. } | .Cancel => .Send(.Released)
                 .Wheel { dx, dy, .. } => .Send(.Editor(.Wheel { dx, dy }, ev.rect.w, ev.rect.h))
-                .Key { key, .. } => if editor_wants(key, ev.mods) { .Send(.Editor(.Key { key, mods: ev.mods }, ev.rect.w, ev.rect.h)) } else { .Pass }
+                .Key { key, .. } => if types_space(key, ev.mods) { .Send(.Editor(.Text(" "), ev.rect.w, ev.rect.h)) } else if editor_wants(key, ev.mods) { .Send(.Editor(.Key { key, mods: ev.mods }, ev.rect.w, ev.rect.h)) } else { .Pass }
                 .Text { text } => .Send(.Editor(.Text(text.clone()), ev.rect.w, ev.rect.h))
                 .Focus => .Send(.Editor(.Focus(true), ev.rect.w, ev.rect.h))
                 .Blur => .Send(.Editor(.Focus(false), ev.rect.w, ev.rect.h))

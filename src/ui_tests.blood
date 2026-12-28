@@ -290,3 +290,46 @@ test "⌘↩ runs a statement and ⌥⌘↩ rehearses it, never the other way ro
         assert (s.conns[0].trial is .Some(_)) == opt
     }
 }
+
+/// The space bar, as the window delivers it: a named key, where other characters come as text.
+priv fn press_space(mut w: ui.Scene<Msg>, mut s: State, mut sh: ui.Window, mods: u32) needs { ui.WindowHost } {
+    let ev = ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods, a: 32, b: 49, t_ns: 0 }
+    let _ = sh.route_event_with(ev, mut w, mut s, draw, hear)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+}
+
+test "the space bar types a space in the editor" {
+    provide { ui.WindowHost } {
+        let s = opened()
+        let fx: Vec<Fx> = []
+        update(mut s, .OpenText("select"), mut fx)
+        let w = ui.Scene.open_in<Msg>(1, 8192, 1240.0, 780.0)
+        let sh = ui.Window.headless(.Dark)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        tap(mut w, mut s, 700.0, 110.0)
+        press_space(mut w, mut s, mut sh, 0)
+        assert s.conns[0].tabs[1].editor.text == "select "
+        // With Shift still held from a capital letter.
+        press_space(mut w, mut s, mut sh, 2)
+        assert s.conns[0].tabs[1].editor.text == "select  "
+        // ⌘Space and ⌃Space belong to the system.
+        press_space(mut w, mut s, mut sh, 1)
+        press_space(mut w, mut s, mut sh, 8)
+        assert s.conns[0].tabs[1].editor.text == "select  "
+    }
+}
+
+test "the space bar shows and hides row details in the grid" {
+    provide { ui.WindowHost } {
+        let s = opened()
+        let w = ui.Scene.open_in<Msg>(1, 8192, 1240.0, 780.0)
+        let sh = ui.Window.headless(.Dark)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        tap(mut w, mut s, 420.0, 180.0)
+        let was = s.inspector
+        press_space(mut w, mut s, mut sh, 0)
+        assert s.inspector != was && !s.conns[0].tabs[0].grids[0].editing
+        press_space(mut w, mut s, mut sh, 0)
+        assert s.inspector == was
+    }
+}

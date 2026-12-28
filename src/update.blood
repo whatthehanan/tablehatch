@@ -1556,6 +1556,9 @@ priv fn on_head(mut s: State, c: u64, t: u64, x: f32, clicks: u32, mut fx: Vec<F
 
 pub const LINE_H: f32 = 20.0
 
+/// The window sends the space bar as a named key, unlike every other character, which comes as text.
+pub fn types_space(key: ui.KeyIn, mods: ui.Mods) -> bool { key is .Space && !mods.cmd && !mods.ctrl }
+
 /// True for keys the editor handles itself. Everything else goes on to the window's shortcuts.
 pub fn editor_wants(key: ui.KeyIn, mods: ui.Mods) -> bool {
     match key {
