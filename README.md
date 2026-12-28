@@ -1,6 +1,6 @@
 # Vein
 
-A small, native database client for the Mac. Browse and edit tables, write SQL, and let AI clients such as Claude explore your data without being able to change it.
+A small, native database client for the Mac. Browse and edit tables, write SQL, and let AI clients such as Claude explore your data. They can propose a change, but only you can commit it.
 
 Vein works with SQLite, MySQL, MariaDB and PostgreSQL. It is written in [Blood](https://blood-lang.org) and draws its own native window, with no Electron or web view.
 
@@ -67,7 +67,7 @@ Then press ⌘O to open a SQLite file, or ⌘N to connect to a server.
 
 - Up to eight open at once, each with its own tabs and color.
 - Passwords are stored in the macOS Keychain.
-- A read-only switch for each connection.
+- A read-only switch for each connection, and a choice of what AI clients may do with it.
 - **Require TLS** encrypts the connection and checks the server's certificate, against the ones your Mac trusts or a CA file you choose.
 - **Use an SSH tunnel** reaches a server through another one. It runs the Mac's own `ssh`, so your keys, agent and `~/.ssh/config` work.
 
@@ -88,13 +88,15 @@ Then press ⌘O to open a SQLite file, or ⌘N to connect to a server.
 
 ## Use it from an AI client
 
-Vein is also a local [MCP](https://modelcontextprotocol.io) server. An AI client can list your connections, look up tables and run read-only queries. To add it to Claude Code:
+Vein is also a local [MCP](https://modelcontextprotocol.io) server. An AI client can list your connections, look up tables and run read-only queries. Where you allow it, it can also propose an `UPDATE` or `DELETE`, which you rehearse and commit in Vein. To add it to Claude Code:
 
 ```bash
 claude mcp add --scope user vein -- /Applications/Vein.app/Contents/MacOS/vein mcp
 ```
 
-Before you do, know that the client can read **every** connection saved in Vein, and that query results are sent to it. Passwords are not.
+Before you do, know that the client can read every connection saved in Vein unless you set it to **No access**, and that query results are sent to it. Passwords are not.
+
+![A change proposed by an AI client, rehearsed in Vein, with the client's reason above the SQL and the changed cells below](docs/images/proposal.png)
 
 [Using Vein from an AI client](docs/mcp.md) covers other clients, the tools, and exactly what read-only does and doesn't stop.
 

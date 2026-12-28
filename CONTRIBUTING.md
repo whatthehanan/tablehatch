@@ -112,6 +112,7 @@ Every click, key press and database reply becomes a message. `update` changes th
 | `export` | CSV, JSON, SQL and Markdown |
 | `import`, `load` | Reading CSV files and SQL scripts, and running them |
 | `mcp`, `mcp_server` | MCP messages, and the server behind `vein mcp` |
+| `propose` | Changes AI clients propose, and the log of what they ran |
 
 [`native/right_click_mac.m`](native/right_click_mac.m) passes right clicks on to the app, which Blood's window doesn't do yet.
 
@@ -123,7 +124,7 @@ Every click, key press and database reply becomes a message. `update` changes th
 - Update the docs if they no longer match.
 - Start the title with `feat:`, `fix:`, `docs:` or `chore:`.
 
-Two rules matter more than the rest: **the MCP server stays read-only**, and **edits made in the grid stay staged until the user commits them**.
+Two rules matter more than the rest: **the MCP server never writes to a database** (it can only leave a proposal for the user to commit), and **edits made in the grid stay staged until the user commits them**.
 
 ## Make a release
 

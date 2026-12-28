@@ -304,22 +304,33 @@ priv fn cell_text(mut v: ui.View<Msg>, key: str, text: str, w: f32, face: u8, co
 priv fn query_tab(s: State, c: u64, t: u64, w: f32, h: f32, p: Pal, mut v: ui.View<Msg>) {
     let tab = s.conns[c].tabs[t]
     let engine = s.conns[c].profile.engine
-    let left = h - BAR_H - 1.0
+    let why_h: f32 = if tab.proposal is .Some(_) { 34.0 } else { 0.0 }
+    let left = h - BAR_H - 1.0 - why_h
     // Without results yet, the editor gets the whole tab.
     let ed_h = if tab.ran || tab.running { clamp(tab.split, 90.0, clamp(left - 140.0, 90.0, 1.0e6)) } else { left }
     v.row("bar", ui.Box { h: .Fixed(BAR_H), align: .Center, gap: 8.0, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
         if tab.running { btn_with(mut v, "stop", "stop.fill", "Stop", "⌘.", .Danger, p, .Stop) }
+        else if tab.proposal is .Some(_) { if tab.trial is .None { btn_with(mut v, "run", "eye", "Rehearse", "⌘↩", .Primary, p, .Rehearse) } }
         else { btn_with(mut v, "run", "play.fill", if tab.editor.has_selection() { "Run selection" } else { "Run" }, "⌘↩", .Primary, p, .Run(false)) }
-        btn_with(mut v, "all", "", "Run all", "⇧⌘↩", .Quiet, p, .Run(true))
-        if !tab.running && tab.trial is .None && !s.conns[c].profile.read_only && tab.candidate(engine) is .Some(_) { btn_with(mut v, "try", "eye", "Rehearse", "⌥⌘↩", .Quiet, p, .Rehearse) }
+        if tab.proposal is .None { btn_with(mut v, "all", "", "Run all", "⇧⌘↩", .Quiet, p, .Run(true)) }
+        if !tab.running && tab.trial is .None && tab.proposal is .None && !s.conns[c].profile.read_only && tab.candidate(engine) is .Some(_) { btn_with(mut v, "try", "eye", "Rehearse", "⌥⌘↩", .Quiet, p, .Rehearse) }
         v.space()
         btn_with(mut v, "format", "text.alignleft", "Format", "", .Quiet, p, .Format)
         btn_with(mut v, "save", "bookmark", if tab.saved_as.is_empty() { "Save" } else { "Update" }, if tab.trial is .Some(_) { "" } else { "⌘S" }, .Quiet, p, .SaveQuery)
     }
     hline(mut v, "l1", p)
+    if tab.proposal is .Some(q) {
+        let st = fill(mut v, p.accent.with_alpha(if p.dark { 0.12 } else { 0.1 }))
+        v.row("why", ui.Box { h: .Fixed(why_h), align: .Center, gap: 8.0, pad: ui.Insets.xy(12.0, 0.0), style: st }) { mut v =>
+            sym(mut v, "i", "sparkles", 12.0, p.accent)
+            line(mut v, "t", "Proposed by an AI client: ${preview(q.reason)}", 12.5, ui.FACE_MEDIUM, p.text)
+            if !q.schema.is_empty() { chip(mut v, "sc", "in ${q.schema}", p.accent) }
+            btn(mut v, "no", "Decline", .Quiet, p, .Decline(q.id.clone()))
+        }
+    }
     v.col("ed", ui.Box { h: .Fixed(ed_h) }) { mut v => editor_view(tab.editor, .Some(engine), s.pressed, w, ed_h, p, mut v) }
     if !(tab.ran || tab.running) { return }
-    splitter(mut v, p)
+    splitter(mut v, why_h, p)
     let rest = left - ed_h - 7.0 - 34.0
     if tab.trial is .Some(k) { trial_view(s, c, t, k, w, rest, p, mut v); return }
     results_bar(s, tab, p, mut v)
@@ -375,10 +386,10 @@ priv fn trial_view(s: State, c: u64, t: u64, k: Trial, w: f32, h: f32, p: Pal, m
 priv fn waited(ns: u64) -> str { let n = ns / 1_000_000_000; if n < 60 { "$n s" } else { "${n / 60} min ${n % 60} s" } }
 
 /// The handle between the editor and the results.
-priv fn splitter(mut v: ui.View<Msg>, p: Pal) {
+priv fn splitter(mut v: ui.View<Msg>, above: f32, p: Pal) {
     let st = v.style(ui.Style { hover_bg: .Some(p.sel) })
     v.col("split", ui.Box { h: .Fixed(7.0), justify: .Center, style: st }) { mut v =>
-        v.on_drag { e => if e.kind is .Move | .Start { .Some(.SplitDrag(e.y - TOP_H - 1.0 - BAR_H - 1.0)) } else { .None } }
+        v.on_drag { e => if e.kind is .Move | .Start { .Some(.SplitDrag(e.y - TOP_H - 1.0 - BAR_H - 1.0 - above)) } else { .None } }
         hline(mut v, "l", p)
     }
 }

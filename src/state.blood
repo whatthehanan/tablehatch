@@ -51,6 +51,8 @@ pub struct Tab {
     // A query tab.
     pub editor: Editor = Editor {}
     pub saved_as: str = ""
+    /// The change an AI client proposed here, until it is committed.
+    pub proposal: Option<Proposal> = .None
     pub split: f32 = 250.0
     // Results. A table tab has exactly one grid.
     pub grids: Vec<Grid> = [Grid {}]
@@ -161,6 +163,8 @@ pub enum Overlay {
     Column { at: Option<u64> }
     Index
     Shortcuts
+    /// What AI clients proposed and ran.
+    Ai
 }
 
 @derive(Copy, Eq) pub enum Tone { Info, Good, Bad }
@@ -171,6 +175,9 @@ pub struct Toast { pub id: u64, pub text: str, pub tone: Tone, pub until: u64 }
 
 pub struct State {
     pub saved: Saved = Saved {}
+    /// Changes AI clients proposed that nobody has answered.
+    pub proposals: Vec<Proposal> = []
+    pub ai_log: Vec<AiCall> = []
     /// The home folder, to spell out a leading ~.
     pub home: str = ""
     /// The query tabs of every connection, open or not, as last collected by `keep_tabs`.
@@ -238,6 +245,7 @@ pub enum Msg {
     Page(i64), SortCol(u64), SortTo(u64, bool), Unsort, FitCol(u64), AddRow, CopyRow, DeleteRows, Commit, Discard
     Grid(Gr, f32, f32), Head(f32, u32), HeadDrag(f32), HeadUp, Draft(str), DraftDone(i64, i64), DraftDrop, SetNull, EditCell, EditBig, SaveBig, Follow(u64), PickField(u64)
     Editor(Ed, f32, f32), PickHint(u64), Run(bool), RunStatement, Rehearse, Stop, Format, SaveQuery, SaveAsText(str), SaveAsDone, SplitDrag(f32), PickResult(u64)
+    Inbox, AiSheet, Review(str), Decline(str), PickAccess(u64)
     OpenText(str), OpenSaved(u64), ForgetSaved(str), ClearHistory
     FlipInspector, FlipTheme, Palette, PaletteText(str), PaletteMove(i64), PaletteGo(Option<u64>), Shortcuts
     Export(Format), CopyAs(Format), CopyCell, CopyValues, CopyRows, CopyColumn(u64), CopyText(str), PasteCell(str)
@@ -264,6 +272,9 @@ pub enum Fx {
     ChooseFile { into: Option<FormField> }
     WriteFile { name: str, ext: str, text: str }
     ChooseImport { csv: bool, table: str }
+    /// Looks for proposals, and reads the log as well when it is on screen.
+    ReadInbox { log: bool }
+    KeepProposal(Proposal)
     Quit
 }
 
@@ -314,6 +325,8 @@ pub fn State.keep_tabs(mut s: State) {
         let one = KeptTabs { profile: c.profile.id.clone() }
         for i in 0..c.tabs.len() {
             let t = c.tabs[i]
+            // A proposal comes back from its own file, with the link to it.
+            if t.proposal is .Some(_) { continue }
             if !(t.kind is .Query) || (t.saved_as.is_empty() && t.editor.text.trim().is_empty()) { continue }
             if i <= c.active { one.active = one.tabs.len() }
             one.tabs.push(KeptTab { title: t.title.clone(), saved_as: t.saved_as.clone(), sql: t.editor.text.clone(), caret: t.editor.caret })
@@ -576,6 +589,7 @@ pub fn State.palette_entries(s: State, text: str) -> Vec<Entry> {
     all.push(Entry { label: "New connection", note: "⌘N", icon: "plus", msg: .NewProfile })
     all.push(Entry { label: "Open SQLite file", note: "⌘O", icon: "folder", msg: .OpenFile })
     all.push(Entry { label: if s.saved.light { "Use dark theme" } else { "Use light theme" }, icon: "circle.lefthalf.filled", msg: .FlipTheme })
+    all.push(Entry { label: "AI clients: proposals and activity", icon: "sparkles", msg: .AiSheet })
     all.push(Entry { label: "Keyboard shortcuts", note: "⌘/", icon: "keyboard", msg: .Shortcuts })
     if text.is_empty() { return all }
     let hits: Vec<(u64, u64)> = []

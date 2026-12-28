@@ -16,6 +16,10 @@ pub fn Engine.default_port(e: Engine) -> u64 {
     match e { .Sqlite => 0, .Mysql => 3306, .Postgres => 5432 }
 }
 
+/// What AI clients may do with a connection. With `Propose`, a person still commits every change.
+@derive(Copy, Eq, Show, std.Json)
+pub enum AiAccess { Off, Read, Propose }
+
 /// A saved connection. The password is never part of it: it lives in the macOS Keychain.
 @derive(Eq, std.Json)
 pub struct Profile {
@@ -37,6 +41,7 @@ pub struct Profile {
     pub ssh_user: str = ""
     pub ssh_key: str = ""
     pub read_only: bool = false
+    pub ai: AiAccess = .Read
     pub color: u64 = 0
 }
 

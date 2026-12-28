@@ -1,0 +1,101 @@
+/// Proposals from AI clients: what may be proposed, and that nothing runs before a person says so.
+namespace vein
+
+test "only an update or delete, only where it's allowed" {
+    let p = Profile { id: "a", name: "Shop", engine: .Mysql, ai: .Propose }
+    for ok in ["update t set a = 1 where id = 2", "DELETE FROM t WHERE id = 1;\n"] { assert proposal_problem(p, ok) == "" }
+    for bad in ["select 1", "drop table t", "insert into t values (1)", "update t set a = 1; drop table t", "update t set a = ';'", "delete /*!50000 from t */", "commit", ""] { assert proposal_problem(p, bad) != "" }
+    assert proposal_problem(Profile { ai: .Read, ..p.clone() }, "delete from t") != ""
+    assert proposal_problem(Profile { ai: .Off, ..p.clone() }, "delete from t") != ""
+    assert proposal_problem(Profile { read_only: true, ..p.clone() }, "delete from t").contains("read-only")
+}
+
+test "a connection that is off doesn't exist for AI clients" {
+    let all: Vec<Profile> = [Profile { id: "a", name: "Shop", ai: .Off }, Profile { id: "b", name: "Blog" }, Profile { id: "c", name: "Shop", ai: .Propose }]
+    let list = mcp_connections(all)
+    assert !list.contains("\"id\":\"a\"") && list.contains("\"id\":\"b\"") && list.contains("\"access\":\"propose\"")
+    assert (try mcp_find(all, "a")).is_err()
+    // The hidden one doesn't make the name ambiguous either.
+    assert (try mcp_find(all, "shop"))?.id == "c"
+}
+
+test "settings from before keep read access" {
+    let p: Profile = std.json.decode<Profile>("{\"id\":\"a\",\"name\":\"Old\",\"engine\":\"Sqlite\"}")?
+    assert p.ai is .Read
+}
+
+priv fn answers(fx: Vec<Fx>) -> Vec<Proposal> {
+    let out: Vec<Proposal> = []
+    for f in fx { if f is .KeepProposal(q) { out.push(q.clone()) } }
+    out
+}
+
+/// Reviews, rehearses and commits one proposal, and declines another while it is open.
+priv fn reviews(p: Profile, pw: str, replies: std.sync.Channel<Reply>, boxes: Vec<std.sync.Channel<Req>>) -> str needs { SqliteSys } {
+    let s = State {}
+    s.saved.profiles = [Profile { ai: .Propose, ..p.clone() }]
+    go(mut s, .OpenProfile(p.id.clone()), boxes, replies, pw)
+    go(mut s, .OpenText("drop table if exists vein_offer; create table vein_offer (id int primary key, v int); insert into vein_offer values (1,1),(2,2),(3,3);"), boxes, replies, pw)
+    go(mut s, .Run(true), boxes, replies, pw)
+    if s.overlay is .Confirm(_) { go(mut s, .Yes, boxes, replies, pw) }
+    let q = Proposal { id: "0123456789abcdef", profile: p.id.clone(), sql: "update vein_offer set v = 9 where id = 1", reason: "Because" }
+    on_proposals(mut s, [q.clone(), Proposal { id: "0123456789abcde0", sql: "delete from vein_offer", ..q.clone() }, Proposal { id: "0123456789abcde1", profile: "gone", ..q.clone() }])
+    if s.proposals.len() != 2 || s.toasts.len() == 0 { return "inbox" }
+    go(mut s, .Review(q.id.clone()), boxes, replies, pw)
+    let t = s.conns[0].active
+    if s.conns[0].tabs[t].proposal is .None || s.conns[0].tabs[t].running { return "review: ${if s.toasts.len() > 0 { s.toasts[s.toasts.len() - 1].text.clone() } else { "" }}" }
+    // Neither run command can skip the rehearsal.
+    for all in [true, false] {
+        go(mut s, .PickTab(t), boxes, replies, pw)
+        go(mut s, .Run(all), boxes, replies, pw)
+        if s.conns[0].tabs[t].trial is .None { return "a run skipped the rehearsal: ${s.conns[0].tabs[t].grids[0].set.error}" }
+        if !all { break }
+        go(mut s, .Discard, boxes, replies, pw)
+        if s.proposals.len() != 2 { return "discarding a rehearsal answered the proposal" }
+    }
+    go(mut s, .Commit, boxes, replies, pw)
+    if s.conns[0].tabs[t].proposal is .Some(_) || s.proposals.len() != 1 { return "commit didn't answer it" }
+    if value_of(mut s, "select v from vein_offer where id = 1", boxes, replies, pw) != "9" { return "commit" }
+    go(mut s, .Review("0123456789abcde0"), boxes, replies, pw)
+    go(mut s, .Rehearse, boxes, replies, pw)
+    if s.conns[0].tabs[s.conns[0].active].trial is .None { return "second one" }
+    let n = s.conns[0].tabs.len()
+    go(mut s, .Decline("0123456789abcde0"), boxes, replies, pw)
+    if s.proposals.len() != 0 || s.conns[0].tabs.len() != n - 1 || !s.conns[0].held().is_empty() { return "decline" }
+    if value_of(mut s, "select count(*) from vein_offer", boxes, replies, pw) != "3" { return "declining kept the delete" }
+    ""
+}
+
+test "flow: a proposal is reviewed, rehearsed and committed or declined" {
+    provide { FlowSys, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let cases: Vec<(Profile, str)> = [(Profile { id: "s", name: "S", engine: .Sqlite, path: ":memory:" }, "")]
+        if mysql_profile() is .Some((p, pw)) { cases.push((p.clone(), pw.clone())) }
+        if pg_profile() is .Some((p, pw)) { cases.push((p.clone(), pw.clone())) }
+        for (p, pw) in cases {
+            let said = rig(.Reviews, p, pw)
+            assert said == ""
+        }
+    }
+}
+
+test "the answer names what was committed, and a proposal isn't kept as a query" {
+    let s = opened()
+    s.saved.profiles = [Profile { id: "a", name: "Demo", ai: .Propose }]
+    s.conns[0].profile.ai = .Propose
+    on_proposals(mut s, [Proposal { id: "0123456789abcdef", profile: "a", sql: "delete from people where id = 1" }])
+    let fx: Vec<Fx> = []
+    update(mut s, .Review("0123456789abcdef"), mut fx)
+    s.keep_tabs()
+    assert s.kept.len() == 0
+    let tab = s.conns[0].tabs[1].id
+    s.conns[0].tabs[1].trial = .Some(Trial { sql: "delete from people where id = 2", affected: 1 })
+    on_reply(mut s, Reply { slot: 0, gen: 0, body: .Settled { tab, kept: true, error: "" } }, mut fx)
+    let said = answers(fx)
+    assert said.len() == 1 && said[0].answer is .Committed && said[0].ran == "delete from people where id = 2" && said[0].rows == 1
+    // Access taken away after it was proposed counts.
+    on_proposals(mut s, [Proposal { id: "0123456789abcde0", profile: "a", sql: "delete from people" }])
+    s.saved.profiles[0].ai = .Read
+    let n = s.conns[0].tabs.len()
+    update(mut s, .Review("0123456789abcde0"), mut fx)
+    assert s.conns[0].tabs.len() == n
+}

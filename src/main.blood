@@ -85,6 +85,11 @@ fn perform(mut s: State, move first: Vec<Fx>, boxes: Vec<std.sync.Channel<Req>>,
                         if bad.is_empty() { s.toast("Exported to $path", .Good) } else { s.toast(bad, .Bad) }
                     }
                 }
+                .ReadInbox { log } => {
+                    on_proposals(mut s, waiting_proposals(s.epoch))
+                    if log { s.ai_log = load_ai_log() }
+                }
+                .KeepProposal(q) => { let bad = store_proposal(q); if !bad.is_empty() { s.toast(bad, .Bad) } }
                 .Quit => quit = true
             }
         }
@@ -179,6 +184,8 @@ fn window(mut s: State, boxes: Vec<std.sync.Channel<Req>>, replies: std.sync.Cha
             sh.on_quit(.Quit)
             if s.waiting() { sh.every("tick", std.time.millis(16), .Tick) }
             if s.rehearsing() { sh.every("trial", std.time.millis(1000), .Tick) }
+            // `vein mcp` is another program, and leaves its proposals in a folder.
+            if !shot { sh.every("inbox", std.time.millis(2000), .Inbox) }
             // Typed SQL is on disk within seconds, so a crash or a forced quit doesn't lose it either.
             if !shot && s.tabs_mark() != s.kept_mark { sh.every("tabs", std.time.millis(2000), .KeepTabs) }
         }, |_id, s, mut v| draw(s, mut v), |mut s, move m, mut cmds| {

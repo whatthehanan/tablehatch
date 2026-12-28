@@ -1,0 +1,136 @@
+/// Changes an AI client proposes, and a log of what clients ran. `vein mcp` and the window are
+/// separate programs, so they meet in files: the server adds a proposal, and the window answers it.
+/// A proposal is only text. Nothing here touches a database.
+namespace vein
+
+pub const PROPOSALS_MAX: u64 = 20
+priv const PROPOSAL_SQL_MAX: u64 = 100_000
+/// Answered proposals are kept this long, so the client can still ask about them.
+priv const PROPOSAL_DAYS: i64 = 7
+priv const AI_LOG_MAX: u64 = 2_000_000
+/// Newest entries the window shows.
+pub const AI_LOG_SHOWN: u64 = 200
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum Answer { Waiting, Committed, Discarded }
+
+@derive(Eq, std.Json)
+pub struct Proposal {
+    pub id: str = ""
+    pub profile: str = ""
+    /// The one the client named, or "" for the connection's own.
+    pub schema: str = ""
+    pub sql: str = ""
+    pub reason: str = ""
+    pub at: i64 = 0
+    pub answer: Answer = .Waiting
+    /// What was committed, which the person may have edited, and how many rows it matched.
+    pub ran: str = ""
+    pub rows: u64 = 0
+}
+
+/// Something a client ran or proposed.
+@derive(Eq, std.Json)
+pub struct AiCall {
+    pub profile: str = ""
+    pub tool: str = ""
+    pub sql: str = ""
+    pub at: i64 = 0
+}
+
+/// Why `sql` can't be proposed for this connection, or "". The server and the window both ask.
+pub fn proposal_problem(p: Profile, sql: str) -> str {
+    if !(p.ai is .Propose) { return "${p.name} doesn't take proposals. The person can allow them in Vein, under Edit connection." }
+    if p.read_only { return "${p.name} is read-only in Vein, so nothing can be changed there." }
+    let s = bare_statement(sql)
+    if s.len() > PROPOSAL_SQL_MAX { return "The statement is too long." }
+    if s.contains(";") { return "Propose one statement at a time. A `;` isn't allowed inside text either: use char(59), or chr(59) in PostgreSQL." }
+    if p.engine is .Mysql && (s.contains("/*!") || std.text.ascii_lower_str(s).contains("/*m!")) { return "Executable comments aren't allowed." }
+    if !can_rehearse(s, p.engine) { return "Only an UPDATE or a DELETE can be proposed." }
+    ""
+}
+
+/// Ids become file names, so nothing else may pass.
+priv fn is_proposal_id(id: str) -> bool {
+    if id.len() != 16 { return false }
+    for i in 0..id.len() { let b = id.byte(i); if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f')) { return false } }
+    true
+}
+
+priv fn proposals_dir() -> str needs { std.sys.Env } { std.path.join(data_dir(), "proposals") }
+
+pub fn new_proposal_id() -> str needs { std.sys.Random } fails { DbError } {
+    let fresh = std.sys.Random.bytes(8) catch { _ => fail DbError { message: "macOS returned no random bytes, so the proposal can't be saved." } }
+    let hex = "0123456789abcdef"
+    let out = ""
+    for i in 0..8u64 { let b = fresh[i].to_u64(); out.push(slice_text(hex, b / 16, b / 16 + 1)); out.push(slice_text(hex, b % 16, b % 16 + 1)) }
+    out
+}
+
+/// Writes a proposal, new or answered. Returns what went wrong, or "".
+pub fn store_proposal(q: Proposal) -> str needs { std.sys.Env, std.sys.Fs } {
+    if !is_proposal_id(q.id) { return "That isn't a proposal." }
+    try {
+        std.sys.Fs.make_dir_all(proposals_dir())?
+        std.sys.Fs.write_atomic(std.path.join(proposals_dir(), "${q.id}.json"), std.bytes.of_str(std.json.encode(q)))?
+        ""
+    } catch { e => "Couldn't save the proposal: $e" }
+}
+
+pub fn load_proposal(id: str) -> Option<Proposal> needs { std.sys.Env, std.sys.Fs } {
+    if !is_proposal_id(id) { return .None }
+    let text = std.sys.Fs.read_text(std.path.join(proposals_dir(), "$id.json")) catch { _ => return .None }
+    let q: Proposal = std.json.decode<Proposal>(text) catch { _ => return .None }
+    if q.id == id { .Some(move q) } else { .None }
+}
+
+/// The proposals without an answer, oldest first. Old answered ones are removed on the way.
+pub fn waiting_proposals(now: i64) -> Vec<Proposal> needs { std.sys.Env, std.sys.Fs } {
+    let out: Vec<Proposal> = []
+    let files = std.sys.Fs.list(proposals_dir()) catch { _ => return out }
+    for f in files {
+        if !f.name.ends_with(".json") { continue }
+        let .Some(q) = load_proposal(slice_text(f.name, 0, f.name.len() - 5)) else { continue }
+        if q.answer is .Waiting { out.push(move q) }
+        else if now - q.at > PROPOSAL_DAYS * 86400 { std.sys.Fs.remove(std.path.join(proposals_dir(), f.name)) catch { _ => {} } }
+    }
+    out.sort_by(|a, b| if a.at != b.at { a.at.cmp(b.at) } else { a.id.cmp(b.id) })
+    out
+}
+
+/// Adds a line to the log. Returns false when it couldn't.
+pub fn log_ai(call: AiCall) -> bool needs { std.sys.Env, std.sys.Fs } {
+    let path = std.path.join(data_dir(), "ai-log.jsonl")
+    try {
+        std.sys.Fs.make_dir_all(data_dir())?
+        if std.sys.Fs.exists(path)? { if std.sys.Fs.stat(path)?.len > AI_LOG_MAX { std.sys.Fs.rename(path, "$path.old")? } }
+        let fd = std.sys.Fs.open(path, .Append)?
+        let wrote = try std.sys.Fs.write_all(fd, std.bytes.of_str("${std.json.encode(call)}\n"))
+        std.sys.Fs.close(move fd)?
+        !wrote.is_err()
+    } catch { _ => false }
+}
+
+/// The newest entries, newest first.
+pub fn load_ai_log() -> Vec<AiCall> needs { std.sys.Env, std.sys.Fs } {
+    let out: Vec<AiCall> = []
+    let text = std.sys.Fs.read_text(std.path.join(data_dir(), "ai-log.jsonl")) catch { _ => return out }
+    let lines = text.split("\n")
+    let i = lines.len()
+    while i > 0 && out.len() < AI_LOG_SHOWN {
+        i -= 1
+        // The last line can still be on its way.
+        let one: AiCall = std.json.decode<AiCall>(lines[i]) catch { _ => continue }
+        out.push(move one)
+    }
+    out
+}
+
+/// What a client hears about its proposal.
+pub fn proposal_status(q: Proposal) -> str {
+    match q.answer {
+        .Waiting => "{\"proposal_id\":${json_str(q.id)},\"status\":\"waiting\",\"message\":\"Nothing has changed yet. The person has to review it in the Vein app. Tell them it is there, and don't wait for it in a loop.\"}"
+        .Committed => "{\"proposal_id\":${json_str(q.id)},\"status\":\"committed\",\"rows\":${q.rows},\"sql\":${json_str(q.ran)}}"
+        .Discarded => "{\"proposal_id\":${json_str(q.id)},\"status\":\"discarded\",\"message\":\"The person decided against it. Nothing was changed.\"}"
+    }
+}
