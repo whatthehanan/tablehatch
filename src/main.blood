@@ -26,6 +26,7 @@ fn focus_id(f: Focus) -> ui.Id {
         .Value => card.child("box").child("editor").child("text")
         .Column => card.child("name").child("v").child("in").child("f")
         .SaveAs => card.child("name").child("f")
+        .Ask => card.child("ask").child("in").child("f")
         .Search => app.child("side").child("in").child("top").child("find").child("f")
         .Filter(i) => tab.child("filters").index(i).child("val").child("in").child("f")
     }
@@ -90,6 +91,12 @@ fn perform(mut s: State, move first: Vec<Fx>, boxes: Vec<std.sync.Channel<Req>>,
                     if log { s.ai_log = load_ai_log() }
                 }
                 .KeepProposal(q) => { let bad = store_proposal(q); if !bad.is_empty() { s.toast(bad, .Bad) } }
+                .AskAi(j) => send(boxes, ASK_SLOT, .Ask(AskJob { key: password_get(ai_key_id(j.base)) ?? "", ..j.clone() }))
+                .ListModels { gen, base, key } => send(boxes, ASK_SLOT, .Models { gen, base: base.clone(), key: if key.is_empty() { password_get(ai_key_id(base)) ?? "" } else { key.clone() } })
+                .ShowProposal(id) => {
+                    on_proposals(mut s, waiting_proposals(s.epoch))
+                    update(mut s, .Review(id.clone()), mut fx)
+                }
                 .Quit => quit = true
             }
         }
@@ -123,7 +130,7 @@ fn settle_all(mut s: State, move list: Vec<Msg>, boxes: Vec<std.sync.Channel<Req
         update(mut s, m.clone(), mut fx)
         let _ = perform(mut s, move fx, boxes, 0)
         loop {
-            let owed = s.form.testing
+            let owed = s.form.testing || s.asker.busy > 0
             for c in s.conns { if c.queued > 0 { owed = true } }
             if !owed { break }
             let r = replies.recv() catch { _ => break }
@@ -150,16 +157,17 @@ fn run(args: Vec<str>) -> u8 needs { AppSys, std.tasks.Tasks } {
     let replies = std.sync.Channel.unbounded<Reply>()
     let sink = replies.sink()
     let boxes = Vec.new_linear<std.sync.Channel<Req>>()
-    for _ in 0..SLOTS + 1 { boxes.push_linear(std.sync.Channel.unbounded<Req>()) }
+    for _ in 0..SLOTS + 2 { boxes.push_linear(std.sync.Channel.unbounded<Req>()) }
     scope {
         let tasks = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
         for i in 0..SLOTS + 1 { tasks.push_linear(fork { slot_worker(i, boxes[i], sink) }) }
+        tasks.push_linear(fork { ask_worker(boxes[ASK_SLOT], sink) })
         if after(args, "--shot") is .Some(name) { for part in scenario(name) { let list = script(s, part); settle_all(mut s, move list, boxes, replies) } }
         if after(args, "--open") is .Some(path) { let fx: Vec<Fx> = []; open_path(mut s, path, mut fx); perform(mut s, move fx, boxes, 0) }
         window(mut s, boxes, replies, after(args, "--shot") is .Some(_))
         // A stuck server must not keep the app alive, so leave without waiting for the workers.
         std.sys.Process.exit(0)
-        for i in 0..SLOTS + 1 { std.sync.Channel.close(boxes[i]) }
+        for i in 0..SLOTS + 2 { std.sync.Channel.close(boxes[i]) }
         Vec.drain_with(move tasks) { move t => std.tasks.Task.join_ok(move t) }
     }
     std.sync.Sink.release(move sink)
@@ -198,7 +206,7 @@ fn window(mut s: State, boxes: Vec<std.sync.Channel<Req>>, replies: std.sync.Cha
 
 pub fn main() -> u8 {
     provide {
-        SqliteSys, PointerSys, std.sys.SystemEnv, std.sys.FsSys, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live
+        SqliteSys, PointerSys, std.sys.Env.Snapshot, std.sys.FsSys, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live
         std.sys.Random.Live, std.sys.TlsRoots.Live, std.sys.Dns.Live, std.sys.Unix.Live, std.os.Libc, ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.KeychainSys
         std.tasks.Tasks = std.tasks.PoolTasks
     } {

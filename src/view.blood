@@ -46,6 +46,7 @@ priv fn shortcuts(s: State, mut v: ui.View<Msg>) {
     v.key(.Char { ch: 'w' }, cmd, .CloseTab(0xffff))
     v.key(.Char { ch: 'r' }, cmd, .Refresh)
     v.key(.Char { ch: 's' }, cmd, .Commit)
+    v.key(.Char { ch: 'j' }, cmd, .Ask)
     v.key(.Char { ch: 'i' }, cmd, .FlipInspector)
     v.key(.Char { ch: 'f' }, cmd, .FlipFilters)
     v.key(.Char { ch: '.' }, cmd, .Stop)
@@ -109,7 +110,7 @@ priv fn rail(s: State, p: Pal, mut v: ui.View<Msg>) {
         rail_icon(mut v, "add", "plus", "New connection", false, p, .NewProfile)
         v.space()
         v.stack("ai", ui.Box { w: .Fixed(36.0), h: .Fixed(34.0) }) { mut v =>
-            rail_icon(mut v, "b", "sparkles", if s.proposals.len() == 0 { "AI clients" } else { "${s.proposals.len()} proposed by AI clients" }, s.overlay is .Ai, p, .AiSheet)
+            rail_icon(mut v, "b", "sparkles", if s.proposals.len() == 0 { "AI proposals and activity" } else { "${s.proposals.len()} proposed by AI" }, s.overlay is .Ai, p, .AiSheet)
             if s.proposals.len() > 0 { at(mut v, "dot", 24.0, 4.0) { mut v => let d = v.style(ui.Style { bg: .Some(p.amber), radius: 4.0, border: .Some(p.rail), border_w: 1.5, blocks_input: false }); v.rect("d", ui.Box { w: .Fixed(9.0), h: .Fixed(9.0), style: d }) } }
         }
         rail_icon(mut v, "search", "magnifyingglass", "Search everything  ⌘K", false, p, .Palette)
@@ -294,7 +295,7 @@ priv fn tab_strip(s: State, c: u64, w: f32, p: Pal, mut v: ui.View<Msg>) {
     let st = fill(mut v, p.side)
     v.row("tabs", ui.Box { h: .Fixed(TOP_H), align: .End, gap: 2.0, pad: ui.Insets.xy(8.0, 0.0), style: st }) { mut v =>
         // Tabs shrink to fit, then the ones furthest from the active tab drop out.
-        let room = w - 96.0
+        let room = w - 126.0
         let each = clamp(room / n.to_f32(), 104.0, 190.0)
         let fit = (room / (each + 2.0)).to_u64()
         let from = if n <= fit || conn.active < fit { 0 } else { conn.active + 1 - fit }
@@ -318,6 +319,7 @@ priv fn tab_strip(s: State, c: u64, w: f32, p: Pal, mut v: ui.View<Msg>) {
         }
         v.row("new", ui.Box { w: .Hug, h: .Fixed(TOP_H - 8.0), align: .Center }) { mut v => icon_btn(mut v, "b", "plus", "New query  ⌘T", false, false, p, .NewQuery) }
         v.space()
+        v.row("ask", ui.Box { w: .Hug, h: .Fixed(TOP_H), align: .Center }) { mut v => icon_btn(mut v, "b", "text.bubble", "Ask AI  ⌘J", s.overlay is .Ask, true, p, .Ask) }
         v.row("end", ui.Box { w: .Hug, h: .Fixed(TOP_H), align: .Center }) { mut v => if n > 0 { icon_btn(mut v, "insp", "sidebar.right", "Row details  ⌘I", s.inspector, true, p, .FlipInspector) } }
     }
 }

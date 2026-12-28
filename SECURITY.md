@@ -15,6 +15,10 @@ Fixes go into the next release. Older versions aren't patched.
 - **An SSH tunnel** runs the Mac's `/usr/bin/ssh`, which refuses a server it doesn't know. It encrypts the way to the SSH server, not from there to the database. The tunnel ends in a socket under `/tmp` that only your user can open, and closes with the connection.
 - **The app isn't notarized** or signed with a developer certificate.
 
+## The assistant
+
+Your question, table structure and the rows the model reads go to the provider you chose, over HTTPS unless it runs on your Mac. The model has the same limits as an MCP client: it reads through the same checks, and a change waits for you. Its key is in the Keychain, one per provider, and is only sent to that provider. Vein calls the Mac's `/usr/bin/curl` and passes it the key through a pipe, so it doesn't show in the list of processes.
+
 ## The MCP server
 
 An AI client can read the saved connections that aren't set to **No access**, but isn't meant to be able to write. Where a connection allows it, a client can propose a change, which runs only when a person rehearses it in the window and is kept only when they commit it. A way around any of that is a vulnerability, and so is a way to get a password out of it.

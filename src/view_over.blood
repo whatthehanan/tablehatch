@@ -38,6 +38,7 @@ pub fn overlays(s: State, w: f32, h: f32, p: Pal, mut v: ui.View<Msg>) {
         .Index => sheet(mut v, 440.0, w, p) { mut v => index_card(s, p, mut v) }
         .Import => import_sheet(s, w, h, p, mut v)
         .Shortcuts => keys_help(w, p, mut v)
+        .Ask => sheet(mut v, 660.0, w, p) { mut v => if s.asker.setup { ask_form(s, p, mut v) } else { ask_card(s, h, p, mut v) } }
         .Ai => sheet(mut v, 660.0, w, p) { mut v => ai_card(s, h, p, mut v) }
     }
     toasts(s, w, h, p, mut v)
@@ -98,11 +99,11 @@ priv fn form(s: State, w: f32, h: f32, p: Pal, mut v: ui.View<Msg>) {
 }
 
 /// A password field. What you type is covered by dots, and never shown.
-priv fn secret(mut v: ui.View<Msg>, value: str, p: Pal) {
+priv fn secret(mut v: ui.View<Msg>, label: str, value: str, p: Pal, put: |move str| -> Msg) {
     let hidden: Option<ui.Color> = .Some(ui.Color.clear())
     let st = v.style(ui.Style { color: hidden, hover_color: hidden, pressed_color: hidden, ..input_style(ui.Font.sized(13.0, ui.FACE_MONO), false, p) })
     v.stack("secret", ui.Box { h: .Fixed(INPUT_H) }) { mut v =>
-        v.field("f", "Password", value, ui.FieldSpec { h: .Fixed(INPUT_H), style: st }, |move x| .Field(.Password, move x))
+        v.field("f", label, value, ui.FieldSpec { h: .Fixed(INPUT_H), style: st }, |move x| put(move x))
         v.row("dots", ui.Box { h: .Fixed(INPUT_H), align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
             let n = char_count(value, 0, value.len())
             let dots = ""
@@ -176,8 +177,8 @@ priv fn hints(s: State, w: f32, h: f32, p: Pal, mut v: ui.View<Msg>) {
 
 priv fn keys_help(w: f32, p: Pal, mut v: ui.View<Msg>) {
     let rows: Vec<(str, str)> = [
-        ("Search everything", "⌘K"), ("New query", "⌘T"), ("Run statement", "⌘↩"), ("Run all", "⇧⌘↩"), ("Rehearse a change", "⌥⌘↩"), ("Stop", "⌘."), ("Close tab", "⌘W"), ("Next or previous tab", "⇧⌘]  ⇧⌘["), ("Go to tab 1–9", "⌘1 … ⌘9"), ("Refresh", "⌘R"), ("New connection", "⌘N"), ("Open SQLite file", "⌘O")
-        ("Filter rows", "⌘F"), ("Edit cell", "↩ or type"), ("Edit in a larger box", "⇧↩"), ("Set to NULL", "⌥⌫"), ("Delete rows", "⌫"), ("Duplicate row", "⌘D"), ("Commit changes or save query", "⌘S"), ("Undo typing", "⌘Z"), ("Row details", "Space or ⌘I"), ("Open the referenced row", "⌘ click"), ("Menu for what you click", "Right-click"), ("Comment lines", "⌘/")
+        ("Search everything", "⌘K"), ("New query", "⌘T"), ("Run statement", "⌘↩"), ("Run all", "⇧⌘↩"), ("Rehearse a change", "⌥⌘↩"), ("Stop", "⌘."), ("Close tab", "⌘W"), ("Next or previous tab", "⇧⌘]  ⇧⌘["), ("Go to tab 1–9", "⌘1 … ⌘9"), ("Refresh", "⌘R"), ("New connection", "⌘N"), ("Open SQLite file", "⌘O"), ("This list", "⌘/")
+        ("Filter rows", "⌘F"), ("Edit cell", "↩ or type"), ("Edit in a larger box", "⇧↩"), ("Set to NULL", "⌥⌫"), ("Delete rows", "⌫"), ("Duplicate row", "⌘D"), ("Commit changes or save query", "⌘S"), ("Undo typing", "⌘Z"), ("Row details", "Space or ⌘I"), ("Ask AI", "⌘J"), ("Open the referenced row", "⌘ click"), ("Menu for what you click", "Right-click"), ("Comment lines", "⌘/")
     ]
     sheet(mut v, 660.0, w, p) { mut v => key_card(rows, p, mut v) }
 }
@@ -214,7 +215,7 @@ priv fn hint_rows(s: State, p: Pal, mut v: ui.View<Msg>) {
 priv fn key_columns(rows: Vec<(str, str)>, p: Pal, mut v: ui.View<Msg>) {
     for k in 0..2u64 {
         v.col_ix(k, ui.Box { gap: 0.0 }) { mut v =>
-            for i in k * 12..std.num.min((k + 1) * 12, rows.len()) {
+            for i in k * 13..std.num.min((k + 1) * 13, rows.len()) {
                 v.row_ix(i, ui.Box { h: .Fixed(27.0), align: .Center }) { mut v =>
                     line(mut v, "a", rows[i].0, 12.5, ui.FACE_REGULAR, p.dim)
                     txt(mut v, "b", rows[i].1, 12.5, ui.FACE_MEDIUM, p.text)
@@ -344,7 +345,7 @@ priv fn palette_box(s: State, text: str, list: Vec<Entry>, pick: u64, from: u64,
 
 /// What AI clients want to change, and what they ran.
 priv fn ai_card(s: State, h: f32, p: Pal, mut v: ui.View<Msg>) {
-    txt(mut v, "t", "AI clients", 15.0, ui.FACE_SEMIBOLD, p.text)
+    txt(mut v, "t", "AI proposals and activity", 15.0, ui.FACE_SEMIBOLD, p.text)
     v.scroll("list", ui.Box { h: .Fixed(clamp(h - 260.0, 200.0, 480.0)), gap: 8.0, pad: ui.Insets { left: 0.0, top: 0.0, right: 10.0, bottom: 0.0 } }) { mut v =>
         txt(mut v, "h1", "Proposed changes", 12.0, ui.FACE_SEMIBOLD, p.dim)
         if s.proposals.len() == 0 { txt(mut v, "none", "Nothing is waiting for you.", 12.5, ui.FACE_REGULAR, p.faint) }
@@ -363,7 +364,7 @@ priv fn ai_card(s: State, h: f32, p: Pal, mut v: ui.View<Msg>) {
         }
         v.rect("g", ui.Box { h: .Fixed(6.0) })
         txt(mut v, "h2", "Activity", 12.0, ui.FACE_SEMIBOLD, p.dim)
-        if s.ai_log.len() == 0 { txt(mut v, "quiet", "Queries that AI clients run show up here.", 12.5, ui.FACE_REGULAR, p.faint) }
+        if s.ai_log.len() == 0 { txt(mut v, "quiet", "Queries that AI runs show up here.", 12.5, ui.FACE_REGULAR, p.faint) }
         for i in 0..s.ai_log.len() {
             let a = s.ai_log[i]
             v.row_at("a", i, ui.Box { h: .Fixed(24.0), align: .Center, gap: 10.0 }) { mut v =>
@@ -374,6 +375,100 @@ priv fn ai_card(s: State, h: f32, p: Pal, mut v: ui.View<Msg>) {
         }
     }
     buttons(mut v) { mut v => btn(mut v, "ok", "Done", .Primary, p, .Dismiss) }
+}
+
+/// The assistant: earlier answers, the one on its way, and the next question.
+priv fn ask_card(s: State, h: f32, p: Pal, mut v: ui.View<Msg>) {
+    let k = s.asker
+    let why = ask_problem(s)
+    v.row("top", ui.Box { h: .Fixed(28.0), align: .Center, gap: 8.0 }) { mut v =>
+        txt(mut v, "t", "Ask AI", 15.0, ui.FACE_SEMIBOLD, p.text)
+        chip(mut v, "about", name_of(s, k.profile), p.accent)
+        v.space()
+        if k.turns.len() > 0 && k.busy == 0 { btn(mut v, "new", "Start over", .Quiet, p, .AskClear) }
+        icon_btn(mut v, "set", "gearshape", "Assistant settings", false, true, p, .AskSetup)
+    }
+    if k.turns.len() > 0 || k.busy > 0 {
+        v.scroll("turns", ui.Box { h: .Fixed(clamp(h - 330.0, 160.0, 440.0)), gap: 16.0, pad: ui.Insets { left: 0.0, top: 0.0, right: 10.0, bottom: 0.0 } }) { mut v =>
+            // The newest is on top, where it is seen without scrolling.
+            if k.busy > 0 {
+                v.col("now", ui.Box { gap: 6.0 }) { mut v =>
+                    words(mut v, "q", k.question, 13.0, ui.FACE_SEMIBOLD, p.text)
+                    step_rows(k.steps, p, mut v)
+                    v.row("w", ui.Box { h: .Fixed(24.0), align: .Center, gap: 8.0 }) { mut v => ui.kit.spinner(mut v, "spin", 14.0, p.dim); txt(mut v, "t", "Thinking…", 12.5, ui.FACE_REGULAR, p.dim) }
+                }
+            }
+            for n in 0..k.turns.len() {
+                let i = k.turns.len() - 1 - n
+                let t = k.turns[i]
+                v.col_ix(i, ui.Box { gap: 6.0 }) { mut v =>
+                    words(mut v, "q", t.question, 13.0, ui.FACE_SEMIBOLD, p.text)
+                    step_rows(t.steps, p, mut v)
+                    if !t.answer.is_empty() { words(mut v, "a", t.answer, 13.0, ui.FACE_REGULAR, p.text) }
+                    if !t.error.is_empty() { words(mut v, "e", t.error, 13.0, ui.FACE_REGULAR, p.red) }
+                    if !t.sql.is_empty() {
+                        let well = v.style(ui.Style { bg: .Some(p.well), radius: 7.0, pad: ui.Insets.all(10.0) })
+                        v.col("sql", ui.Box { style: well }) { mut v => words(mut v, "t", t.sql, 12.0, ui.FACE_MONO, p.text) }
+                    }
+                    if !t.proposal.is_empty() { v.row("go", ui.Box { w: .Hug }) { mut v => btn(mut v, "b", "Review the change", .Primary, p, .AskOpen(i)) } }
+                    else if !t.sql.is_empty() { v.row("go", ui.Box { w: .Hug }) { mut v => btn(mut v, "b", "Open in a tab", .Plain, p, .AskOpen(i)) } }
+                }
+            }
+        }
+    }
+    v.row("ask", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+        input(mut v, "in", "Question", k.text, if k.turns.len() == 0 { "Which customers spent the most last month?" } else { "Ask something else" }, false, p, |move x| .AskText(move x))
+        if k.busy > 0 { btn(mut v, "stop", "Stop", .Plain, p, .AskStop) } else { btn(mut v, "go", "Ask", .Primary, p, .AskGo) }
+    }
+    if why.is_empty() { words(mut v, "note", "Your question, the tables' structure and the rows it reads go to ${ai_host(s.saved.ai_base)}. It can't change data by itself.", 11.5, ui.FACE_REGULAR, p.faint) }
+    else { words(mut v, "note", why, 12.0, ui.FACE_REGULAR, p.amber) }
+    v.key(.Enter, ui.Mods {}, .AskGo)
+}
+
+priv fn step_rows(steps: Vec<str>, p: Pal, mut v: ui.View<Msg>) {
+    for i in 0..steps.len() { v.row_at("s", i, ui.Box { h: .Fixed(18.0), align: .Center }) { mut v => line(mut v, "t", steps[i], 11.0, ui.FACE_MONO, p.faint) } }
+}
+
+/// Text that wraps.
+priv fn words(mut v: ui.View<Msg>, key: str, text: str, size: f32, face: u8, color: ui.Color) {
+    let st = ink(mut v, size, face, color)
+    v.row(key, ui.Box {}) { mut v => v.text_box("t", text, .Fill, .Hug, st) }
+}
+
+/// Where the assistant's model is, the key for it, and which model.
+priv fn ask_form(s: State, p: Pal, mut v: ui.View<Msg>) {
+    let k = s.asker
+    txt(mut v, "t", "Assistant settings", 15.0, ui.FACE_SEMIBOLD, p.text)
+    words(mut v, "about", "Use your own key from OpenAI, OpenCode or any service that works like OpenAI's.", 12.5, ui.FACE_REGULAR, p.dim)
+    segments(mut v, "home", ["OpenAI", "OpenCode Zen", "Other"], if k.base == AI_HOMES[0] { 0 } else if k.base == AI_HOMES[1] { 1 } else { 2 }, true, p, |i| .AskHome(i))
+    labeled(mut v, "base", "Address", p) { mut v => input(mut v, "in", "Address", k.base, "https://", true, p, |move x| .AskBase(move x)) }
+    labeled(mut v, "key", "Key", p) { mut v => secret(mut v, "Key", k.secret, p, |move x| .AskSecret(move x)) }
+    labeled(mut v, "model", "Model", p) { mut v =>
+        input(mut v, "in", "Model", k.model, "The model's name, or list them", true, p, |move x| .AskModel(move x))
+        btn(mut v, "list", if k.busy > 0 { "Asking…" } else { "List models" }, .Plain, p, .AskModels)
+    }
+    if k.models.len() > 0 {
+        // Typing narrows the list, unless what is typed is one of them.
+        let exact = false
+        for m in k.models { if m == k.model { exact = true } }
+        v.scroll("models", ui.Box { h: .Fixed(170.0), pad: ui.Insets { left: 84.0, top: 0.0, right: 10.0, bottom: 0.0 } }) { mut v =>
+            let on = v.style(ui.Style { bg: .Some(p.sel), radius: 5.0, pad: ui.Insets.xy(8.0, 0.0) })
+            let off = v.style(ui.Style { hover_bg: .Some(p.hover), radius: 5.0, pad: ui.Insets.xy(8.0, 0.0) })
+            for i in 0..min_u64(k.models.len(), 600) {
+                let m = k.models[i]
+                if !exact && !k.model.is_empty() && !m.contains(k.model) { continue }
+                v.row_ix(i, ui.Box { h: .Fixed(24.0), align: .Center, style: if m == k.model { on } else { off } }) { mut v =>
+                    v.on_click(.AskModel(m.clone()))
+                    line(mut v, "t", m, 12.0, ui.FACE_MONO, p.text)
+                }
+            }
+        }
+    }
+    if !k.note.is_empty() { words(mut v, "note", k.note, 12.5, ui.FACE_REGULAR, p.red) }
+    buttons(mut v) { mut v =>
+        btn(mut v, "no", "Cancel", .Plain, p, .Dismiss)
+        btn(mut v, "yes", "Save", .Primary, p, .AskSave)
+    }
 }
 
 priv fn name_of(s: State, id: str) -> str {
@@ -446,7 +541,7 @@ priv fn form_fields(f: Form, q: Profile, p: Pal, mut v: ui.View<Msg>) {
             port_field(q, p, mut v)
         }
         labeled(mut v, "user", "User", p) { mut v => input(mut v, "in", "User", q.user, if q.engine is .Mysql { "root" } else { "postgres" }, false, p, |move x| .Field(.User, move x)) }
-        labeled(mut v, "pass", "Password", p) { mut v => secret(mut v, f.password, p) }
+        labeled(mut v, "pass", "Password", p) { mut v => secret(mut v, "Password", f.password, p, |move x| .Field(.Password, move x)) }
         labeled(mut v, "db", "Database", p) { mut v => input(mut v, "in", "Database", q.database, "Optional", false, p, |move x| .Field(.Database, move x)) }
     }
     labeled(mut v, "opts", "", p) { mut v =>
@@ -457,7 +552,7 @@ priv fn form_fields(f: Form, q: Profile, p: Pal, mut v: ui.View<Msg>) {
         }
         if q.engine is .Sqlite { check(mut v, "new", "Create the file if it's missing", f.create, p, .FlipCreate) }
     }
-    labeled(mut v, "ai", "AI clients", p) { mut v =>
+    labeled(mut v, "ai", "AI access", p) { mut v =>
         segments(mut v, "s", ["No access", "Read", "Propose"], match q.ai { .Off => 0, .Read => 1, .Propose => 2 }, true, p, |i| .PickAccess(i))
     }
     if q.engine is .Sqlite { return }

@@ -90,6 +90,35 @@ pub fn update(mut s: State, move m: Msg, mut fx: Vec<Fx>) {
         }
         .PickEngine(i) => { s.form.profile.engine = match i { 0 => .Sqlite, 1 => .Mysql, _ => .Postgres }; s.form.note = "" }
         .PickAccess(i) => { s.form.profile.ai = match i { 0 => .Off, 1 => .Read, _ => .Propose } }
+        .Ask => open_ask(mut s)
+        .AskText(v) => s.asker.text = v.clone()
+        .AskGo => ask_go(mut s, mut fx)
+        .AskStop => ask_stop(mut s, mut fx)
+        .AskOpen(i) => ask_open(mut s, i, mut fx)
+        .AskClear => if s.asker.busy == 0 { s.asker.turns = []; s.focus = .Some(.Ask) }
+        .AskSetup => { s.overlay = .Ask; ask_setup(mut s) }
+        .AskHome(i) => if i < AI_HOMES.len() { s.asker.base = AI_HOMES[i].clone(); s.asker.models = []; s.asker.note = ""; s.asker.secret = ""; s.asker.model = "" } else { s.asker.base = ""; s.asker.models = []; s.asker.secret = "" }
+        .AskBase(v) => { s.asker.base = v.clone(); s.asker.models = [] }
+        .AskModel(v) => s.asker.model = v.clone()
+        .AskSecret(v) => s.asker.secret = v.trim().clone()
+        .AskModels => {
+            if s.asker.busy > 0 || !ask_checked(mut s) { return }
+            s.asker.busy = s.id()
+            s.asker.note = ""
+            fx.push(.ListModels { gen: s.asker.busy, base: s.asker.base.clone(), key: s.asker.secret.clone() })
+        }
+        .AskSave => {
+            if !ask_checked(mut s) { return }
+            if s.asker.model.trim().is_empty() { s.asker.note = "Choose a model."; return }
+            ask_stop(mut s, mut fx)
+            s.saved.ai_base = s.asker.base.trim().clone()
+            s.saved.ai_model = s.asker.model.trim().clone()
+            if !s.asker.secret.is_empty() { fx.push(.KeepPassword { id: ai_key_id(s.asker.base), password: s.asker.secret.clone() }) }
+            s.asker.secret = ""
+            s.asker.setup = false
+            fx.push(.Persist)
+            s.focus = .Some(.Ask)
+        }
         .Inbox => fx.push(.ReadInbox { log: s.overlay is .Ai })
         .AiSheet => { s.overlay = .Ai; fx.push(.ReadInbox { log: true }) }
         .Review(id) => review(mut s, id, mut fx)
@@ -551,6 +580,108 @@ priv fn unlocked(mut s: State, c: u64, t: u64) -> bool {
     false
 }
 
+// ---- the assistant
+
+priv fn open_ask(mut s: State) {
+    let .Some(c) = s.cur else { s.toast("Open a connection first.", .Info); return }
+    let id = s.conns[c].profile.id.clone()
+    if s.asker.profile != id && s.asker.busy == 0 { s.asker.profile = id; s.asker.turns = [] }
+    s.overlay = .Ask
+    if s.saved.ai_model.is_empty() { ask_setup(mut s) } else { s.asker.setup = false; s.focus = .Some(.Ask) }
+}
+
+priv fn ask_setup(mut s: State) {
+    s.asker.setup = true
+    s.asker.base = if s.saved.ai_base.is_empty() { AI_HOMES[0].clone() } else { s.saved.ai_base.clone() }
+    s.asker.model = s.saved.ai_model.clone()
+    s.asker.secret = ""
+    s.asker.models = []
+    s.asker.note = ""
+}
+
+priv fn ask_checked(mut s: State) -> bool {
+    let why = ai_base_problem(s.asker.base)
+    if why.is_empty() { why = ai_key_problem(s.asker.secret) }
+    s.asker.note = why
+    s.asker.note.is_empty()
+}
+
+/// Why the assistant can't be asked about this connection, or "".
+pub fn ask_problem(s: State) -> str {
+    for c in s.conns { if c.profile.id == s.asker.profile {
+        if !(c.phase is .Ready) { return "${c.profile.name} isn't connected." }
+        // What is saved counts, even when the connection was opened before it changed.
+        for p in s.saved.profiles { if p.id == c.profile.id && p.ai is .Off { return "AI has no access to ${p.name}. You can allow it under Edit connection." } }
+        return ""
+    } }
+    "Open a connection first."
+}
+
+priv fn ask_go(mut s: State, mut fx: Vec<Fx>) {
+    let question = s.asker.text.trim().clone()
+    if question.is_empty() || s.asker.busy > 0 || s.asker.setup || !ask_problem(s).is_empty() { return }
+    for i in 0..s.conns.len() { if s.conns[i].profile.id == s.asker.profile {
+        let p = s.conns[i].profile.clone()
+        for q in s.saved.profiles { if q.id == p.id { p.ai = q.ai; p.read_only = p.read_only || q.read_only } }
+        s.asker.busy = s.id()
+        s.asker.key = .None
+        s.asker.steps = []
+        s.asker.question = question.clone()
+        s.asker.text = ""
+        fx.push(.AskAi(AskJob { gen: s.asker.busy, profile: move p, password: s.conns[i].password.clone(), schema: s.conns[i].schema(), base: s.saved.ai_base.clone(), key: "", model: s.saved.ai_model.clone(), question, before: s.asker.turns.clone() }))
+        return
+    } }
+}
+
+/// Ends the question being answered. The worker says when it is over.
+priv fn ask_stop(mut s: State, mut fx: Vec<Fx>) {
+    if s.asker.busy == 0 { return }
+    fx.push(.Send { slot: ASK_SLOT, req: .StopAsk })
+    let .Some(key) = s.asker.key else { return }
+    for c in s.conns { if c.profile.id == s.asker.profile {
+        if c.profile.engine is .Sqlite { fx.push(.Interrupt { db: key.id }) }
+        else { fx.push(.Send { slot: SLOTS, req: .Cancel { profile: c.profile.clone(), password: c.password.clone(), key } }) }
+    } }
+}
+
+/// Opens what an answer came with. Nothing runs.
+priv fn ask_open(mut s: State, i: u64, mut fx: Vec<Fx>) {
+    if i >= s.asker.turns.len() { return }
+    let t = s.asker.turns[i].clone()
+    if !t.proposal.is_empty() { fx.push(.ShowProposal(t.proposal.clone())); return }
+    if t.sql.is_empty() { return }
+    for c in 0..s.conns.len() { if s.conns[c].profile.id == s.asker.profile {
+        s.cur = .Some(c)
+        s.overlay = .None
+        update(mut s, .OpenText(t.sql.clone()), mut fx)
+        return
+    } }
+}
+
+/// What the assistant's worker says. Answers to a question that isn't open any more are dropped.
+priv fn on_asked(mut s: State, move r: Reply, mut fx: Vec<Fx>) {
+    if r.gen != s.asker.busy || r.gen == 0 { return }
+    match move r.body {
+        .AskOn { key } => s.asker.key = .Some(key)
+        .AskStep { line } => s.asker.steps.push(line.clone())
+        .Answered(t) => {
+            s.asker.busy = 0
+            s.asker.key = .None
+            // The question goes back into the field when it needs another try.
+            if !t.error.is_empty() && s.asker.text.is_empty() { s.asker.text = t.question.clone() }
+            if !t.proposal.is_empty() { fx.push(.ReadInbox { log: false }) }
+            s.asker.turns.push(move t)
+            if s.overlay is .Ask { s.focus = .Some(.Ask) } else { s.toast("The assistant has answered. Press ⌘J to see it.", .Info) }
+        }
+        .Modelled { ids, error } => {
+            s.asker.busy = 0
+            s.asker.note = if error.is_empty() && ids.len() == 0 { "The provider listed no models. Type the model's name." } else { error.clone() }
+            s.asker.models = move ids
+        }
+        _ => {}
+    }
+}
+
 // ---- what AI clients propose
 
 priv fn profile_ix(s: State, id: str) -> Option<u64> {
@@ -572,17 +703,17 @@ pub fn on_proposals(mut s: State, move list: Vec<Proposal>) {
         keep.push(q.clone())
     }
     s.proposals = move keep
-    // The open list already shows them.
-    if s.overlay is .Ai { return }
-    if fresh == 1 { s.toast("An AI client proposed a change to $name. Open it with the sparkles button.", .Info) }
-    if fresh > 1 { s.toast("AI clients proposed $fresh changes. Open them with the sparkles button.", .Info) }
+    // The open list already shows them, and the assistant says so itself.
+    if s.overlay is .Ai | .Ask { return }
+    if fresh == 1 { s.toast("AI proposed a change to $name. Open it with the sparkles button.", .Info) }
+    if fresh > 1 { s.toast("AI proposed $fresh changes. Open them with the sparkles button.", .Info) }
 }
 
 /// Opens a proposal in a tab of its own. Nothing runs yet.
 priv fn review(mut s: State, id: str, mut fx: Vec<Fx>) {
     let found: Option<Proposal> = .None
     for q in s.proposals { if q.id == id { found = .Some(q.clone()) } }
-    let .Some(q) = found else { return }
+    let .Some(q) = found else { s.toast("That change was already committed or declined.", .Info); return }
     let .Some(i) = profile_ix(s, q.profile) else { return }
     let p = s.saved.profiles[i].clone()
     // The file could have been written by anything, so the server's checks are made again.
@@ -1475,6 +1606,7 @@ pub fn on_reply(mut s: State, move r: Reply, mut fx: Vec<Fx>) {
         s.form.testing = false; s.form.ok = error.is_empty(); s.form.note = if error.is_empty() { "Connected." } else { error.clone() }
         return
     }
+    if r.slot == ASK_SLOT { on_asked(mut s, move r, mut fx); return }
     if r.body is .CancelFailed { error } { s.toast("Couldn't stop it: $error", .Bad); return }
     let found: Option<u64> = .None
     for i in 0..s.conns.len() { if s.conns[i].slot == r.slot && s.conns[i].gen == r.gen { found = .Some(i) } }

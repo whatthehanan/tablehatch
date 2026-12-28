@@ -165,19 +165,44 @@ pub enum Overlay {
     Shortcuts
     /// What AI clients proposed and ran.
     Ai
+    /// The assistant.
+    Ask
+}
+
+/// The assistant's conversation, and its settings while they are being changed.
+pub struct Asker {
+    /// The question or model list being waited for, or 0.
+    pub busy: u64 = 0
+    /// The connection the conversation is about.
+    pub profile: str = ""
+    pub text: str = ""
+    pub turns: Vec<AskTurn> = []
+    /// What it did so far for the question being answered.
+    pub steps: Vec<str> = []
+    pub question: str = ""
+    /// The session it reads on, for stopping a query.
+    pub key: Option<CancelKey> = .None
+    pub setup: bool = false
+    pub base: str = ""
+    pub model: str = ""
+    /// A key typed just now. A saved one is never read back into the window.
+    pub secret: str = ""
+    pub models: Vec<str> = []
+    pub note: str = ""
 }
 
 @derive(Copy, Eq) pub enum Tone { Info, Good, Bad }
 pub struct Toast { pub id: u64, pub text: str, pub tone: Tone, pub until: u64 }
 
 /// Where keyboard focus should go after the next draw.
-@derive(Copy, Eq) pub enum Focus { Column, Editor, Grid, Cell, Palette, FormFirst, Value, SaveAs, Search, Filter(u64) }
+@derive(Copy, Eq) pub enum Focus { Column, Editor, Grid, Cell, Palette, FormFirst, Value, SaveAs, Ask, Search, Filter(u64) }
 
 pub struct State {
     pub saved: Saved = Saved {}
     /// Changes AI clients proposed that nobody has answered.
     pub proposals: Vec<Proposal> = []
     pub ai_log: Vec<AiCall> = []
+    pub asker: Asker = Asker {}
     /// The home folder, to spell out a leading ~.
     pub home: str = ""
     /// The query tabs of every connection, open or not, as last collected by `keep_tabs`.
@@ -245,6 +270,8 @@ pub enum Msg {
     Page(i64), SortCol(u64), SortTo(u64, bool), Unsort, FitCol(u64), AddRow, CopyRow, DeleteRows, Commit, Discard
     Grid(Gr, f32, f32), Head(f32, u32), HeadDrag(f32), HeadUp, Draft(str), DraftDone(i64, i64), DraftDrop, SetNull, EditCell, EditBig, SaveBig, Follow(u64), PickField(u64)
     Editor(Ed, f32, f32), PickHint(u64), Run(bool), RunStatement, Rehearse, Stop, Format, SaveQuery, SaveAsText(str), SaveAsDone, SplitDrag(f32), PickResult(u64)
+    Ask, AskText(str), AskGo, AskStop, AskOpen(u64), AskClear
+    AskSetup, AskHome(u64), AskBase(str), AskModel(str), AskSecret(str), AskModels, AskSave
     Inbox, AiSheet, Review(str), Decline(str), PickAccess(u64)
     OpenText(str), OpenSaved(u64), ForgetSaved(str), ClearHistory
     FlipInspector, FlipTheme, Palette, PaletteText(str), PaletteMove(i64), PaletteGo(Option<u64>), Shortcuts
@@ -275,6 +302,11 @@ pub enum Fx {
     /// Looks for proposals, and reads the log as well when it is on screen.
     ReadInbox { log: bool }
     KeepProposal(Proposal)
+    /// Sends these to the assistant's worker with the key from the Keychain.
+    AskAi(AskJob)
+    ListModels { gen: u64, base: str, key: str }
+    /// Opens a change the assistant proposed.
+    ShowProposal(str)
     Quit
 }
 
@@ -296,7 +328,7 @@ pub fn State.here(s: State) -> Option<(u64, u64)> {
 
 pub fn State.waiting(s: State) -> bool {
     if s.toasts.len() > 0 { return true }
-    if s.form.testing { return true }
+    if s.form.testing || s.asker.busy > 0 { return true }
     for c in s.conns { if c.queued > 0 { return true } }
     false
 }
@@ -589,7 +621,9 @@ pub fn State.palette_entries(s: State, text: str) -> Vec<Entry> {
     all.push(Entry { label: "New connection", note: "⌘N", icon: "plus", msg: .NewProfile })
     all.push(Entry { label: "Open SQLite file", note: "⌘O", icon: "folder", msg: .OpenFile })
     all.push(Entry { label: if s.saved.light { "Use dark theme" } else { "Use light theme" }, icon: "circle.lefthalf.filled", msg: .FlipTheme })
-    all.push(Entry { label: "AI clients: proposals and activity", icon: "sparkles", msg: .AiSheet })
+    all.push(Entry { label: "Ask AI", note: "⌘J", icon: "text.bubble", msg: .Ask })
+    all.push(Entry { label: "Assistant settings", icon: "gearshape", msg: .AskSetup })
+    all.push(Entry { label: "AI proposals and activity", icon: "sparkles", msg: .AiSheet })
     all.push(Entry { label: "Keyboard shortcuts", note: "⌘/", icon: "keyboard", msg: .Shortcuts })
     if text.is_empty() { return all }
     let hits: Vec<(u64, u64)> = []

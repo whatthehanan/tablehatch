@@ -63,11 +63,21 @@ Then press ⌘O to open a SQLite file, or ⌘N to connect to a server.
 
 ![An UPDATE being rehearsed in Vein, with the old and new value of each changed cell and buttons to discard or commit](docs/images/rehearse.png)
 
+### Ask AI
+
+![A question answered in Vein, with the steps the model took, its answer, and a query to open in a tab](docs/images/ask.png)
+
+- Press ⌘J and ask about your data in plain words. Vein uses your own key from OpenAI, OpenCode, or any service that works like OpenAI's, including one on your Mac.
+- It can look at tables and run read-only queries, and shows each step. It can hand you a query to run yourself.
+- Where you allow it, it can propose an `UPDATE` or `DELETE`. You rehearse and commit it, as with any proposal.
+
+[The assistant](docs/assistant.md) explains how to set it up and what is sent.
+
 ### Connections
 
 - Up to eight open at once, each with its own tabs and color.
 - Passwords are stored in the macOS Keychain.
-- A read-only switch for each connection, and a choice of what AI clients may do with it.
+- A read-only switch for each connection, and a choice of what AI may do with it.
 - **Require TLS** encrypts the connection and checks the server's certificate, against the ones your Mac trusts or a CA file you choose.
 - **Use an SSH tunnel** reaches a server through another one. It runs the Mac's own `ssh`, so your keys, agent and `~/.ssh/config` work.
 
@@ -81,6 +91,7 @@ Then press ⌘O to open a SQLite file, or ⌘N to connect to a server.
 | ⇧⌘↩ | Run everything |
 | ⌥⌘↩ | Rehearse the change at the cursor |
 | ⌘. | Stop |
+| ⌘J | Ask AI |
 | ⌘F | Filter rows |
 | ⌘S | Commit staged changes, or save the query |
 
@@ -149,9 +160,9 @@ macOS may ask again about your saved passwords after each build, because the app
 
 ## Your data
 
-Vein keeps its connections, saved queries, theme and last 500 queries in `~/Library/Application Support/Vein/vein.json`. That file is plain text, so any secret in a query you run ends up in it. The query tabs you have open are kept the same way in `tabs.json` next to it, whether or not you ran them, until you close them. Passwords for connections go to the Keychain instead.
+Vein keeps its connections, saved queries, theme and last 500 queries in `~/Library/Application Support/Vein/vein.json`. That file is plain text, so any secret in a query you run ends up in it. The query tabs you have open are kept the same way in `tabs.json` next to it, whether or not you ran them, until you close them. Passwords for connections and the assistant's key go to the Keychain instead. Queries that AI ran are logged in `ai-log.jsonl`, and its proposals wait in `proposals`, in the same folder.
 
-Vein only connects to the databases you add. It has no telemetry and doesn't check for updates.
+Vein only connects to the databases you add and, if you set up the assistant, to the AI provider you chose. [What is sent](docs/assistant.md#what-is-sent) lists what goes there. It has no telemetry and doesn't check for updates.
 
 ## Contributing
 
