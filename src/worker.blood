@@ -27,6 +27,8 @@ pub enum Req {
     Test { profile: Profile, password: str }
     /// Looks for a project's databases.
     Scan { path: str }
+    PlanCopy(CopyJob)
+    RunCopy { job: CopyJob, plan: CopyPlan }
     Cancel { profile: Profile, password: str, key: CancelKey }
     /// These three are for `ask_worker`.
     Ask(AskJob)
@@ -56,6 +58,8 @@ pub enum Body {
     Settled { tab: u64, kept: bool, error: str }
     Tested { error: str }
     Scanned { path: str, scan: Scan }
+    Planned(CopyPlan)
+    Copied { error: str }
     CancelFailed { error: str }
     /// The assistant reads on this connection, for stopping it.
     AskOn { key: CancelKey }
@@ -92,6 +96,8 @@ pub fn slot_worker(slot: u64, inbox: std.sync.Channel<Req>, out: std.sync.Sink<R
                 answer(out, slot, 0, .Tested { error })
             }
             .Scan { path } => { let scan = scan_project(path); answer(out, slot, 0, .Scanned { path, scan: move scan }) }
+            .PlanCopy(j) => { let plan = plan_copy(j); answer(out, slot, j.gen, .Planned(move plan)) }
+            .RunCopy { job, plan } => { let error = run_copy(job, plan); answer(out, slot, job.gen, .Copied { error }) }
             .Cancel { profile, password, key } => {
                 try { cancel_remote(profile, password, key)? } catch { e => answer(out, slot, 0, .CancelFailed { error: e.message.clone() }) }
             }

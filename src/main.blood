@@ -73,6 +73,8 @@ fn perform(mut s: State, move first: Vec<Fx>, boxes: Vec<std.sync.Channel<Req>>,
                         .None => open_path(mut s, paths[0], mut fx)
                     } } }
                 }
+                .PlanCopy(j) => send(boxes, COPY_SLOT, .PlanCopy(copy_password(j)))
+                .RunCopy { job, plan } => send(boxes, COPY_SLOT, .RunCopy { job: copy_password(job), plan: plan.clone() })
                 .ChooseProject => {
                     let got = try { ui.desktop.open_files(ui.desktop.OpenFileOptions { title: .Some("Open a project folder"), can_choose_files: false, can_choose_directories: true })? } catch { _ => Option<Vec<str>>.None }
                     if got is .Some(paths) { if paths.len() > 0 { update(mut s, .ScanProject(paths[0].clone()), mut fx) } }
@@ -108,6 +110,11 @@ fn perform(mut s: State, move first: Vec<Fx>, boxes: Vec<std.sync.Channel<Req>>,
     quit
 }
 
+fn copy_password(j: CopyJob) -> CopyJob needs { AppSys } {
+    if !j.to_password.is_empty() || j.to.engine is .Sqlite { return j.clone() }
+    CopyJob { to_password: password_get(j.to.id) ?? "", ..j.clone() }
+}
+
 fn is_folder(path: str) -> bool needs { AppSys } { try { std.sys.Fs.stat(std.sys.Fs.resolve(path)?)?.kind is .Dir } catch { _ => false } }
 
 /// One message, start to finish.
@@ -136,7 +143,7 @@ fn settle_all(mut s: State, move list: Vec<Msg>, boxes: Vec<std.sync.Channel<Req
         update(mut s, m.clone(), mut fx)
         let _ = perform(mut s, move fx, boxes, 0)
         loop {
-            let owed = s.form.testing || s.asker.busy > 0 || s.project.busy
+            let owed = s.form.testing || s.asker.busy > 0 || s.project.busy || s.copier.stage is .Planning | .Copying
             for c in s.conns { if c.queued > 0 { owed = true } }
             if !owed { break }
             let r = replies.recv() catch { _ => break }
@@ -163,17 +170,18 @@ fn run(args: Vec<str>) -> u8 needs { AppSys, std.tasks.Tasks } {
     let replies = std.sync.Channel.unbounded<Reply>()
     let sink = replies.sink()
     let boxes = Vec.new_linear<std.sync.Channel<Req>>()
-    for _ in 0..SLOTS + 2 { boxes.push_linear(std.sync.Channel.unbounded<Req>()) }
+    for _ in 0..SLOTS + 3 { boxes.push_linear(std.sync.Channel.unbounded<Req>()) }
     scope {
         let tasks = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
         for i in 0..SLOTS + 1 { tasks.push_linear(fork { slot_worker(i, boxes[i], sink) }) }
         tasks.push_linear(fork { ask_worker(boxes[ASK_SLOT], sink) })
+        tasks.push_linear(fork { slot_worker(COPY_SLOT, boxes[COPY_SLOT], sink) })
         if after(args, "--shot") is .Some(name) { for part in scenario(name) { let list = script(s, part); settle_all(mut s, move list, boxes, replies) } }
         if after(args, "--open") is .Some(path) { let fx: Vec<Fx> = []; if is_folder(path) { update(mut s, .ScanProject(path.clone()), mut fx) } else { open_path(mut s, path, mut fx) }; perform(mut s, move fx, boxes, 0) }
         window(mut s, boxes, replies, after(args, "--shot") is .Some(_))
         // A stuck server must not keep the app alive, so leave without waiting for the workers.
         std.sys.Process.exit(0)
-        for i in 0..SLOTS + 2 { std.sync.Channel.close(boxes[i]) }
+        for i in 0..SLOTS + 3 { std.sync.Channel.close(boxes[i]) }
         Vec.drain_with(move tasks) { move t => std.tasks.Task.join_ok(move t) }
     }
     std.sync.Sink.release(move sink)

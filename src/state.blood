@@ -173,6 +173,17 @@ pub enum Overlay {
     Ask
     /// The databases of a project folder.
     Project
+    /// Copying rows to another database.
+    CopyOut
+}
+
+@derive(Copy, Eq) pub enum CopyStage { Pick, Planning, Ready, Copying }
+
+pub struct Copier {
+    pub stage: CopyStage = .Pick
+    pub job: CopyJob = CopyJob {}
+    pub plan: CopyPlan = CopyPlan {}
+    pub error: str = ""
 }
 
 /// A project folder that was looked through.
@@ -217,6 +228,7 @@ pub struct State {
     pub ai_log: Vec<AiCall> = []
     pub asker: Asker = Asker {}
     pub project: Project = Project {}
+    pub copier: Copier = Copier {}
     /// The home folder, to spell out a leading ~.
     pub home: str = ""
     /// The query tabs of every connection, open or not, as last collected by `keep_tabs`.
@@ -276,7 +288,7 @@ pub enum Gr {
 pub enum Msg {
     Nop, Tick, KeepTabs, Quit, FocusNow, Released
     Home, PickConn(u64), OpenProfile(str), NewProfile, EditProfile(str), CloneProfile(str), RemoveProfile(str), CloseConn, Reconnect, OpenFile
-    Field(FormField, str), PickEngine(u64), PickColor(u64), FlipTls, FlipSsh, FlipReadOnly, FlipCreate, FormBrowse(FormField), FlipKeep, FormTest, FormSave(bool), OpenProject, ScanProject(str), PickFound(u64)
+    Field(FormField, str), PickEngine(u64), PickColor(u64), FlipTls, FlipSsh, FlipReadOnly, FlipCreate, FormBrowse(FormField), FlipKeep, FormTest, FormSave(bool), OpenProject, ScanProject(str), PickFound(u64), CopyOut, CopyTo(str), CopyHide(u64, u64), CopyGo
     Dismiss, Yes, OpenMenu(Menu), PickMenu(u64), HeadMenu(f32, f32, f32), FieldMenu(u64, f32, f32), ConnMenu(u64, f32, f32), EditorMenu { line: u64, col: u64, x: f32, y: f32 }
     PickSide(u64), Search(str), OpenObject(u64), PickSchema(str), Refresh, SideDrag(f32)
     PickTab(u64), CloseTab(u64), CloseOthers(u64), NewQuery, StepTab(i64)
@@ -313,6 +325,9 @@ pub enum Fx {
     ChooseFile { into: Option<FormField> }
     WriteFile { name: str, ext: str, text: str }
     ChooseProject
+    /// These two look up the target's password when the job has none.
+    PlanCopy(CopyJob)
+    RunCopy { job: CopyJob, plan: CopyPlan }
     ChooseImport { csv: bool, table: str }
     /// Looks for proposals, and reads the log as well when it is on screen.
     ReadInbox { log: bool }
@@ -343,7 +358,7 @@ pub fn State.here(s: State) -> Option<(u64, u64)> {
 
 pub fn State.waiting(s: State) -> bool {
     if s.toasts.len() > 0 { return true }
-    if s.form.testing || s.asker.busy > 0 || s.project.busy { return true }
+    if s.form.testing || s.asker.busy > 0 || s.project.busy || s.copier.stage is .Planning | .Copying { return true }
     for c in s.conns { if c.queued > 0 { return true } }
     false
 }
@@ -515,6 +530,7 @@ pub fn State.menu_entries(s: State, what: MenuOf) -> Vec<Entry> {
                 }
                 if s.conns[c].tabs[t].is_reference(g.col) && g.value(g.row, g.col) is .Some(_) { out.push(Entry { label: "Open referenced row", icon: "arrow.up.right.square", msg: .Follow(g.col) }) }
             }
+            if s.conns[c].tabs[t].kind is .Table && s.conns[c].tabs[t].object is .Table { out.push(Entry { label: if one { "Copy to another database…" } else { "Copy $n rows to another database…" }, icon: "arrow.right.doc.on.clipboard", msg: .CopyOut, split: true }) }
             if !locked {
                 let gone = g.is_deleted(g.row)
                 if one { out.push(Entry { label: "Edit value…", note: "⇧↩", icon: "pencil", msg: .EditBig, split: true }) }

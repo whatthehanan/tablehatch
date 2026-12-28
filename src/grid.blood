@@ -278,7 +278,7 @@ pub fn Grid.changes(g: Grid, info: TableInfo, engine: Engine) -> Vec<str> {
 }
 
 /// A condition matching one fetched row by its original primary key.
-priv fn Grid.identity(g: Grid, row: u64, info: TableInfo, engine: Engine) -> str {
+pub fn Grid.identity(g: Grid, row: u64, info: TableInfo, engine: Engine) -> str {
     let parts: Vec<str> = []
     for c in 0..g.set.cols.len() {
         if !is_key(info, g.set.cols[c].name) { continue }

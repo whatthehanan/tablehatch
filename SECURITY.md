@@ -19,6 +19,10 @@ Fixes go into the next release. Older versions aren't patched.
 
 Opening a project reads its settings files as text. Nothing in them is run, and Vein connects to nothing until you press Open, Test or Connect. A project you got from someone else can name any server, so check the address first. A password found there stays in memory unless you choose to keep it in your Keychain.
 
+## Copying rows
+
+Hiding personal data in a copy goes by column names, so it misses personal data in columns with other names, in free text and in JSON. Columns that link rows together are copied as they are, and Vein says so when their name suggests personal data. Look over the ticked columns before you copy.
+
 ## The assistant
 
 Your question, table structure and the rows the model reads go to the provider you chose, over HTTPS unless it runs on your Mac. The model has the same limits as an MCP client: it reads through the same checks, and a change waits for you. Its key is in the Keychain, one per provider, and is only sent to that provider. Vein calls the Mac's `/usr/bin/curl` and passes it the key through a pipe, so it doesn't show in the list of processes.

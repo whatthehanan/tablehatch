@@ -1,0 +1,435 @@
+/// Copies rows to another database, with every row they refer to. The source is only read. The
+/// target only gets new rows: one that is already there stays as it is.
+namespace vein
+
+/// Where copies are worked on, apart from open connections and from stopping queries.
+pub const COPY_SLOT: u64 = SLOTS + 2
+/// Rows in one copy, with the ones they refer to.
+priv const COPY_ROWS: u64 = 500
+
+pub struct CopyJob {
+    pub gen: u64 = 0
+    pub from: Profile = Profile {}
+    pub from_password: str = ""
+    pub to: Profile = Profile {}
+    pub to_password: str = ""
+    pub schema: str = ""
+    pub table: str = ""
+    /// Conditions that each find one row.
+    pub picks: Vec<str> = []
+}
+
+pub struct CopyCol {
+    pub name: str
+    pub ty: str = ""
+    pub nullable: bool = true
+    pub pk: bool = false
+    /// Part of a key or of a reference, so another value would break the link.
+    pub fixed: bool = false
+    /// The target has no such column, or fills it in itself.
+    pub absent: bool = false
+    pub personal: bool = false
+    pub hide: bool = false
+}
+
+/// A foreign key: which columns point to which columns of `table`.
+pub struct CopyLink { pub schema: str, pub table: str, pub cols: Vec<u64>, pub refs: Vec<str> }
+
+pub struct CopyTable {
+    pub schema: str
+    /// The schema it goes to.
+    pub into: str
+    pub name: str
+    pub cols: Vec<CopyCol> = []
+    pub links: Vec<CopyLink> = []
+}
+
+@derive(Copy, Eq, Show) pub enum Already { New, Same, Other }
+
+pub struct CopyItem {
+    pub table: u64
+    pub sqls: Vec<str>
+    pub vals: Vec<Option<str>>
+    pub already: Already = .New
+    /// The rows this one refers to.
+    pub needs: Vec<u64> = []
+}
+
+pub struct CopyPlan {
+    pub tables: Vec<CopyTable> = []
+    /// In the order they can be added in, where there is one.
+    pub rows: Vec<CopyItem> = []
+    /// Some rows refer to each other in a circle.
+    pub circle: bool = false
+    pub notes: Vec<str> = []
+    pub error: str = ""
+}
+
+pub fn CopyPlan.count(p: CopyPlan, table: Option<u64>, how: Already) -> u64 {
+    let n = 0u64
+    for r in p.rows { if r.already == how && (table is .None || table == .Some(r.table)) { n += 1 } }
+    n
+}
+
+// ---- personal data
+
+/// A column's name as lowercase words with a _ before and after each: homePhone gives _home_phone_.
+priv fn name_words(name: str) -> str {
+    let out = "_"
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if c >= 'A' && c <= 'Z' && i > 0 && name.byte(i - 1) >= 'a' && name.byte(i - 1) <= 'z' { out.push("_") }
+        if c < 128 { out.push(if is_word_byte(c) { std.text.ascii_lower_str(slice_text(name, i, i + 1)) } else { "_" }) }
+    }
+    out.push("_")
+    out
+}
+
+/// Whether a column's name suggests it says something about a person.
+pub fn looks_personal(table: str, col: str) -> bool {
+    let w = name_words(col)
+    for part in ["mail", "phone", "mobile", "surname", "firstname", "lastname", "fullname", "middlename", "nickname", "username", "birth", "password", "passwd", "secret", "token", "address", "street", "postcode", "postal", "passport", "iban", "latitude", "longitude"] { if w.contains(part) { return true } }
+    for part in ["_first_name_", "_last_name_", "_full_name_", "_middle_name_", "_family_name_", "_given_name_", "_user_name_", "_display_name_", "_contact_name_", "_customer_name_", "_zip_", "_dob_", "_born_", "_ssn_", "_tax_id_", "_national_id_", "_bic_", "_card_number_", "_account_number_", "_ip_", "_api_key_", "_lat_", "_lng_", "_fax_", "_cell_", "_salary_", "_gender_"] { if w.contains(part) { return true } }
+    if w != "_name_" { return false }
+    let t = name_words(table)
+    for who in ["user", "customer", "person", "people", "contact", "member", "employee", "patient", "client", "author", "staff", "guest", "lead", "account", "student", "driver"] { if t.contains(who) { return true } }
+    false
+}
+
+/// The most characters a column takes, or 0 when its type doesn't say.
+priv fn max_chars(ty: str) -> u64 {
+    if !std.text.ascii_lower_str(ty).contains("char") { return 0 }
+    let at = ty.find("(") catch { _ => return 0 }
+    let to = at + 1
+    while to < ty.len() && ty.byte(to) >= '0' && ty.byte(to) <= '9' { to += 1 }
+    std.num.parse_u64(slice_text(ty, at + 1, to)) ?? 0
+}
+
+/// A made-up value of the same sort. The same value gives the same one within a copy, and `salt`
+/// keeps it from being guessed back.
+pub fn made_up(value: Option<str>, col: CopyCol, salt: str, e: Engine) -> str {
+    let .Some(v) = value else { return "NULL" }
+    let hash = std.crypto.sha256("$salt/${col.name}/$v")
+    let hex = std.text.ascii_lower_str(slice_text(hex_blob(hash), 2, 34))
+    let w = name_words(col.name)
+    let ty = std.text.ascii_lower_str(col.ty)
+    let kind = kind_of(ty)
+    let text = kind is .Text && (ty.contains("char") || ty.contains("text") || ty.contains("clob") || ty.is_empty() || ty.contains("string"))
+    if text {
+        let out = "hidden-${slice_text(hex, 0, 10)}"
+        if w.contains("mail") || (v.contains("@") && v.contains(".")) { out = "${slice_text(hex, 0, 10)}@example.com" }
+        else if w.contains("phone") || w.contains("mobile") || w.contains("_fax_") || w.contains("_cell_") {
+            out = "+1555"
+            for i in 0..7u64 { out.push("${hash[i].to_u64() % 10}") }
+        }
+        let most = max_chars(ty)
+        if most > 0 && out.len() > most { out = slice_text(hex, 0, if most > 32 { 32 } else { most }) }
+        return quote_text(out, e)
+    }
+    if col.nullable { return "NULL" }
+    // What is left can't be empty, so it gets a plain value. Where that doesn't fit, the database
+    // refuses the row, which is better than letting the real value through.
+    if ty.contains("uuid") { return "'${slice_text(hex, 0, 8)}-${slice_text(hex, 8, 12)}-4${slice_text(hex, 13, 16)}-8${slice_text(hex, 17, 20)}-${slice_text(hex, 20, 32)}'" }
+    if ty.contains("inet") || ty.contains("cidr") { return "'192.0.2.1'" }
+    match kind {
+        .Number => "0"
+        .Bool => if e is .Postgres { "'false'" } else { "0" }
+        .Json => "'{}'"
+        .Time => if ty.contains("year") { "2000" } else if ty.starts_with("time") && !ty.contains("stamp") { "'00:00:00'" } else if ty == "date" { "'1970-01-01'" } else { "'1970-01-02 00:00:00'" }
+        _ => "''"
+    }
+}
+
+// ---- working out what to copy
+
+/// The foreign keys of a table, each with all of its columns.
+priv fn links_of(mut s: Session, schema: str, table: str, cols: Vec<CopyCol>) -> Vec<CopyLink> needs { DbSys } fails { DbError } {
+    let e = s.engine
+    let t = quote_text(table, e)
+    let sc = quote_text(schema, e)
+    let r = must(mut s, match e {
+        .Sqlite => "select id, \"from\", '', \"table\", coalesce(\"to\", '') from pragma_foreign_key_list($t) order by id, seq"
+        .Mysql => "select constraint_name, column_name, referenced_table_schema, referenced_table_name, referenced_column_name from information_schema.key_column_usage where table_schema = $sc and table_name = $t and referenced_table_name is not null order by constraint_name, ordinal_position"
+        .Postgres => "select k.oid, a.attname, rn.nspname, rc.relname, ra.attname from pg_constraint k join pg_class c on c.oid = k.conrelid join pg_namespace n on n.oid = c.relnamespace join pg_class rc on rc.oid = k.confrelid join pg_namespace rn on rn.oid = rc.relnamespace cross join lateral unnest(k.conkey, k.confkey) with ordinality as u(a, b, i) join pg_attribute a on a.attrelid = k.conrelid and a.attnum = u.a join pg_attribute ra on ra.attrelid = k.confrelid and ra.attnum = u.b where k.contype = 'f' and k.conparentid = 0 and n.nspname = $sc and c.relname = $t order by k.oid, u.i"
+    })?
+    let out: Vec<CopyLink> = []
+    for i in 0..r.rows.len() {
+        if i == 0 || r.cell(i, 0) != r.cell(i - 1, 0) { out.push(CopyLink { schema: r.cell(i, 2), table: r.cell(i, 3), cols: [], refs: [] }) }
+        let name = std.text.ascii_lower_str(r.cell(i, 1))
+        for k in 0..cols.len() { if std.text.ascii_lower_str(cols[k].name) == name { out[out.len() - 1].cols.push(k); out[out.len() - 1].refs.push(r.cell(i, 4)); break } }
+    }
+    out
+}
+
+priv fn copy_col(t: CopyTable, name: str) -> Option<u64> {
+    let low = std.text.ascii_lower_str(name)
+    for i in 0..t.cols.len() { if std.text.ascii_lower_str(t.cols[i].name) == low { return .Some(i) } }
+    .None
+}
+
+priv fn fills_itself(c: ColumnInfo) -> bool { c.extra.contains("generated") && !c.extra.contains("default_generated") }
+
+/// Adds a table to the plan, or finds it there.
+priv fn plan_table(mut a: Session, mut b: Session, j: CopyJob, mut p: CopyPlan, schema: str, name: str) -> u64 needs { DbSys } fails { DbError } {
+    for i in 0..p.tables.len() { if p.tables[i].schema == schema && std.text.ascii_lower_str(p.tables[i].name) == std.text.ascii_lower_str(name) { return i } }
+    let info = describe(mut a, schema, name)?
+    if info.columns.len() == 0 { fail DbError { message: "Vein couldn't read the columns of $name." } }
+    // On MySQL a schema is a database, whose name often differs between servers.
+    let into = if j.to.engine is .Mysql && schema == j.schema && !j.to.database.is_empty() { j.to.database.clone() } else { schema.clone() }
+    let there = describe(mut b, into, name)?
+    if there.columns.len() == 0 { fail DbError { message: "${j.to.name} has no table called $name. Create it there first." } }
+    let t = CopyTable { schema: schema.clone(), into, name: name.clone() }
+    let left: Vec<str> = []
+    for c in info.columns {
+        if fills_itself(c) { continue }
+        let found: Option<bool> = .None
+        for x in there.columns { if std.text.ascii_lower_str(x.name) == std.text.ascii_lower_str(c.name) { found = .Some(fills_itself(x)) } }
+        if found is .None { left.push(c.name.clone()) }
+        let personal = looks_personal(name, c.name)
+        t.cols.push(CopyCol { name: c.name.clone(), ty: c.ty.clone(), nullable: c.nullable, pk: c.pk, fixed: c.pk, absent: found != .Some(false), personal, hide: personal && !c.pk })
+        if c.pk && found != .Some(false) { fail DbError { message: "$name has no column called ${c.name} in ${j.to.name}, and it is part of the key." } }
+    }
+    if left.len() > 0 { p.notes.push("${j.to.name} has no ${std.text.join(left, ", ")} in $name, so that is left out.") }
+    t.links = links_of(mut a, schema, name, t.cols)?
+    for l in t.links { for k in l.cols { t.cols[k].fixed = true; t.cols[k].hide = false } }
+    p.tables.push(move t)
+    p.tables.len() - 1
+}
+
+/// Reads one row, with each value as text and as SQL.
+priv fn copy_read(mut s: Session, t: CopyTable, schema: str, where_sql: str, absent_too: bool) -> ResultSet needs { DbSys } fails { DbError } {
+    let e = s.engine
+    let cols: Vec<str> = []
+    for c in t.cols { cols.push(if !absent_too && c.absent { "NULL" } else { quote_ident(c.name, e) }) }
+    // SQLite keeps a type per value, and only it knows how to write that down.
+    if e is .Sqlite { for c in t.cols { cols.push(if !absent_too && c.absent { "NULL" } else { "quote(${quote_ident(c.name, e)})" }) } }
+    let r = s.run("SELECT ${std.text.join(cols, ", ")} FROM ${table_ref(schema, t.name, e)} WHERE $where_sql", 2)
+    if r.is_err() { fail DbError { message: "${t.name}: ${r.error}" } }
+    r
+}
+
+priv fn copy_sqls(r: ResultSet, n: u64, e: Engine) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..n { out.push(if e is .Sqlite { if r.rows[0][i] is .None { "NULL" } else { r.cell(0, n + i) } } else { literal(r.rows[0][i], r.cols[i].kind, e) }) }
+    out
+}
+
+priv fn copy_where(names: Vec<str>, sqls: Vec<str>, e: Engine) -> str {
+    let out: Vec<str> = []
+    for i in 0..names.len() { out.push("${quote_ident(names[i], e)} = ${sqls[i]}") }
+    std.text.join(out, " AND ")
+}
+
+/// Settings that make a value read from one server mean the same on the other.
+priv fn copy_settle(mut s: Session) needs { DbSys } fails { DbError } {
+    match s.engine {
+        .Sqlite => {}
+        .Mysql => { let _ = must(mut s, "SET SESSION time_zone = '+00:00', innodb_lock_wait_timeout = 10, lock_wait_timeout = 10")? }
+        .Postgres => { let _ = must(mut s, "SET datestyle = 'ISO, MDY'; SET intervalstyle = 'postgres'; SET timezone = 'UTC'; SET lock_timeout = '10s'")? }
+    }
+}
+
+priv struct Want { table: u64, where_sql: str, by: Option<u64>, keys: Vec<str>, sqls: Vec<str> }
+
+/// Finds the rows to copy: the picked ones and, step by step, those they refer to. It stops at a row
+/// the target already has, since what that one refers to is there too.
+pub fn plan_copy(j: CopyJob) -> CopyPlan needs { DbSys } {
+    let p = CopyPlan {}
+    p.error = try {
+        let a = session_open(Profile { read_only: true, ..j.from.clone() }, j.from_password, false)?
+        defer session_close(move a)
+        // Nothing is written until the person has seen the plan.
+        let b = session_open(Profile { read_only: true, ..j.to.clone() }, j.to_password, false) catch { e => fail DbError { message: "Couldn't connect to ${j.to.name}. ${e.message}" } }
+        defer session_close(move b)
+        copy_settle(mut a)?
+        copy_settle(mut b)?
+        plan_rows(mut a, mut b, j, mut p)?
+        ""
+    } catch { e => e.message.clone() }
+    p
+}
+
+priv fn plan_rows(mut a: Session, mut b: Session, j: CopyJob, mut p: CopyPlan) needs { DbSys } fails { DbError } {
+    let e = a.engine
+    let root = plan_table(mut a, mut b, j, mut p, j.schema, j.table)?
+    let keyed = false
+    for c in p.tables[root].cols { if c.pk { keyed = true } }
+    if !keyed { fail DbError { message: "${j.table} has no primary key, so Vein can't tell whether a row is already there." } }
+    let todo: Vec<Want> = []
+    for w in j.picks { todo.push(Want { table: root, where_sql: w.clone(), by: .None, keys: [], sqls: [] }) }
+    let known: Vec<(str, u64)> = []
+    let asked: Vec<(str, u64)> = []
+    let at = 0u64
+    while at < todo.len() {
+        let w = Want { table: todo[at].table, where_sql: todo[at].where_sql.clone(), by: todo[at].by, keys: todo[at].keys.clone(), sqls: todo[at].sqls.clone() }
+        at += 1
+        let ask_key = "${w.table} ${w.where_sql}"
+        let row: Option<u64> = .None
+        for k in asked { if k.0 == ask_key { row = .Some(k.1) } }
+        if row is .None {
+            let t = p.tables[w.table].clone()
+            let n = t.cols.len()
+            let r = copy_read(mut a, t, t.schema, w.where_sql, true)?
+            if r.rows.len() == 0 {
+                if w.by is .None { fail DbError { message: "The row is no longer in ${t.name}." } }
+                p.notes.push("A row in ${t.name} that is referred to doesn't exist.")
+                continue
+            }
+            if r.rows.len() > 1 { fail DbError { message: "More than one row in ${t.name} matches a reference, so Vein can't tell which to copy." } }
+            let sqls = copy_sqls(r, n, e)
+            let names: Vec<str> = []
+            let vals: Vec<str> = []
+            for i in 0..n { if t.cols[i].pk { names.push(t.cols[i].name.clone()); vals.push(sqls[i].clone()) } }
+            // Without a primary key, what refers to the row names it.
+            if names.len() == 0 { names = w.keys.clone(); vals = w.sqls.clone() }
+            let who = copy_where(names, vals, e)
+            for k in known { if k.0 == "${w.table} $who" { row = .Some(k.1) } }
+            if row is .None {
+                if p.rows.len() >= COPY_ROWS { fail DbError { message: "This would copy more than $COPY_ROWS rows. Pick fewer." } }
+                let item = CopyItem { table: w.table, sqls: sqls.clone(), vals: r.rows[0].clone() }
+                let there = copy_read(mut b, t, t.into, who, false)?
+                if there.rows.len() > 0 {
+                    item.already = .Same
+                    let old = copy_sqls(there, n, e)
+                    // Personal data may have been hidden in an earlier copy.
+                    for i in 0..n { if !t.cols[i].absent && !(t.cols[i].personal && !t.cols[i].fixed) && old[i] != sqls[i] { item.already = .Other } }
+                }
+                let fresh = item.already is .New
+                p.rows.push(move item)
+                let me = p.rows.len() - 1
+                known.push(("${w.table} $who", me))
+                row = .Some(me)
+                if fresh { for l in t.links {
+                    let parts: Vec<str> = []
+                    let empty = false
+                    for k in l.cols { if r.rows[0][k] is .None { empty = true }; parts.push(sqls[k].clone()) }
+                    if empty || l.cols.len() == 0 { continue }
+                    let to = plan_table(mut a, mut b, j, mut p, if l.schema.is_empty() { t.schema } else { l.schema }, l.table)?
+                    let refs = l.refs.clone()
+                    // SQLite leaves the names out when they are the primary key.
+                    if refs[0].is_empty() { refs = [ c.name.clone() for c in p.tables[to].cols if c.pk ] }
+                    if refs.len() != parts.len() { fail DbError { message: "Vein couldn't follow the reference from ${t.name} to ${l.table}." } }
+                    for x in refs { if copy_col(p.tables[to], x) is .Some(i) { p.tables[to].cols[i].fixed = true; p.tables[to].cols[i].hide = false } }
+                    todo.push(Want { table: to, where_sql: copy_where(refs, parts, e), by: .Some(me), keys: refs.clone(), sqls: parts.clone() })
+                } }
+            }
+            if row is .Some(i) { asked.push((ask_key, i)) }
+        }
+        if row is .Some(i) { if w.by is .Some(from) { if from != i && !p.rows[from].needs.contains(i) { p.rows[from].needs.push(i) } } }
+    }
+    in_order(mut p)
+    for t in p.tables { for c in t.cols { if c.fixed && c.personal { p.notes.push("${t.name}.${c.name} links rows together, so it is copied as it is.") } } }
+}
+
+/// Puts each row after the ones it refers to.
+priv fn in_order(mut p: CopyPlan) {
+    let order: Vec<u64> = []
+    let done: Vec<bool> = [ false for _ in p.rows ]
+    while order.len() < p.rows.len() {
+        let before = order.len()
+        for i in 0..p.rows.len() {
+            if done[i] { continue }
+            let ready = true
+            for n in p.rows[i].needs { if !done[n] { ready = false } }
+            if ready { done[i] = true; order.push(i) }
+        }
+        if order.len() == before { p.circle = true; for i in 0..p.rows.len() { if !done[i] { done[i] = true; order.push(i) } } }
+    }
+    let rows: Vec<CopyItem> = []
+    for i in order { rows.push(CopyItem { needs: [], ..p.rows[i].clone() }) }
+    p.rows = move rows
+}
+
+// ---- copying
+
+/// The statement that adds a row, with hidden columns made up.
+pub fn copy_insert(t: CopyTable, r: CopyItem, salt: str, e: Engine) -> str {
+    let names: Vec<str> = []
+    let vals: Vec<str> = []
+    for i in 0..t.cols.len() {
+        let c = t.cols[i]
+        if c.absent { continue }
+        names.push(quote_ident(c.name, e))
+        vals.push(if c.hide && !c.fixed { made_up(r.vals[i], c, salt, e) } else { r.sqls[i].clone() })
+    }
+    // PostgreSQL otherwise refuses a value for an identity column.
+    "INSERT INTO ${table_ref(t.into, t.name, e)} (${std.text.join(names, ", ")})${if e is .Postgres { " OVERRIDING SYSTEM VALUE" } else { "" }} VALUES (${std.text.join(vals, ", ")})"
+}
+
+/// Adds the plan's new rows in one transaction. Returns what went wrong, or "". Then nothing was added.
+pub fn run_copy(j: CopyJob, p: CopyPlan) -> str needs { DbSys } {
+    if j.to.read_only { return "${j.to.name} is read-only." }
+    try {
+        let salt = new_proposal_id()?
+        let s = session_open(j.to, j.to_password, false)?
+        defer session_close(move s)
+        copy_settle(mut s)?
+        let done = try copy_into(mut s, p, salt)
+        if done is .Err(e) { let _ = s.run("ROLLBACK", 1); return e.message.clone() }
+        ""
+    } catch { e => e.message.clone() }
+}
+
+priv fn copy_into(mut s: Session, p: CopyPlan, salt: str) needs { DbSys } fails { DbError } {
+    let e = s.engine
+    match e {
+        .Sqlite => {
+            let _ = must(mut s, "PRAGMA foreign_keys = ON")?
+            let _ = must(mut s, "BEGIN IMMEDIATE")?
+            let _ = must(mut s, "PRAGMA defer_foreign_keys = ON")?
+        }
+        .Mysql => {
+            for i in 0..p.tables.len() {
+                if p.count(.Some(i), .New) == 0 { continue }
+                let t = p.tables[i]
+                let kind = must(mut s, "select engine from information_schema.tables where table_schema = ${quote_text(t.into, e)} and table_name = ${quote_text(t.name, e)}")?.cell(0, 0)
+                if std.text.ascii_lower_str(kind) != "innodb" { fail DbError { message: "${t.name} uses $kind, which can't undo a copy that fails halfway." } }
+            }
+            // Refuse what doesn't fit instead of cutting it short, and keep an id of 0.
+            let _ = must(mut s, "SET SESSION sql_mode = 'STRICT_ALL_TABLES,NO_AUTO_VALUE_ON_ZERO'")?
+            if p.circle { let _ = must(mut s, "SET SESSION foreign_key_checks = 0")? }
+            let _ = must(mut s, "START TRANSACTION")?
+        }
+        .Postgres => { let _ = must(mut s, "BEGIN")?; let _ = must(mut s, "SET CONSTRAINTS ALL DEFERRED")? }
+    }
+    // Unless a key was made deferrable, PostgreSQL checks it when the statement ends, so rows that
+    // refer to each other have to arrive in one.
+    let whole = e is .Postgres && p.circle
+    if whole {
+        let parts: Vec<str> = []
+        let counts: Vec<str> = []
+        for r in p.rows { if r.already is .New {
+            counts.push("(select count(*) from r${parts.len()})")
+            parts.push("r${parts.len()} AS (${copy_insert(p.tables[r.table], r, salt, e)} RETURNING 1)")
+        } }
+        let got = must(mut s, "WITH ${std.text.join(parts, ", ")} SELECT ${std.text.join(counts, " + ")}")?.cell(0, 0)
+        if got != "${parts.len()}" { fail DbError { message: "Not every row was taken. A trigger may have stopped one." } }
+    }
+    for r in p.rows {
+        if whole || !(r.already is .New) { continue }
+        let t = p.tables[r.table]
+        let done = s.run(copy_insert(t, r, salt, e), 1)
+        if done.is_err() { fail DbError { message: "${t.name}: ${done.error}" } }
+        if done.affected < 1 { fail DbError { message: "${t.name} didn't take the row. A trigger may have stopped it." } }
+    }
+    // A sequence doesn't notice an id that was given to it, and would hand it out again.
+    if e is .Postgres { for i in 0..p.tables.len() {
+        let t = p.tables[i]
+        if p.count(.Some(i), .New) == 0 { continue }
+        let name = table_ref(t.into, t.name, e)
+        for c in t.cols {
+            if c.absent || !(kind_of(c.ty) is .Number) { continue }
+            let seq = must(mut s, "select pg_get_serial_sequence(${quote_text(name, e)}, ${quote_text(c.name, e)})")?.cell(0, 0)
+            if seq.is_empty() { continue }
+            let _ = must(mut s, "select setval(${quote_text(seq, e)}, m) from (select max(${quote_ident(c.name, e)}) m from $name) x where m >= (select last_value from $seq)")?
+        }
+    } }
+    let _ = must(mut s, "COMMIT")?
+}
+
+/// The saved connections rows can go to.
+pub fn copy_targets(all: Vec<Profile>, from: Profile) -> Vec<Profile> {
+    let out: Vec<Profile> = []
+    for q in all { if q.engine == from.engine && q.id != from.id && !q.read_only && !(same_place(q, from) && q.ssh == from.ssh && q.ssh_host == from.ssh_host) { out.push(q.clone()) } }
+    out
+}

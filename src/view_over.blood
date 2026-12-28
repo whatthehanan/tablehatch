@@ -38,6 +38,7 @@ pub fn overlays(s: State, w: f32, h: f32, p: Pal, mut v: ui.View<Msg>) {
         .Index => sheet(mut v, 440.0, w, p) { mut v => index_card(s, p, mut v) }
         .Import => import_sheet(s, w, h, p, mut v)
         .Shortcuts => keys_help(w, p, mut v)
+        .CopyOut => sheet(mut v, 620.0, w, p) { mut v => copy_card(s, h, p, mut v) }
         .Project => sheet(mut v, 620.0, w, p) { mut v => project_card(s, h, p, mut v) }
         .Ask => sheet(mut v, 660.0, w, p) { mut v => if s.asker.setup { ask_form(s, p, mut v) } else { ask_card(s, h, p, mut v) } }
         .Ai => sheet(mut v, 660.0, w, p) { mut v => ai_card(s, h, p, mut v) }
@@ -132,7 +133,7 @@ priv fn menu(s: State, m: Menu, w: f32, h: f32, p: Pal, mut v: ui.View<Msg>) {
     let wide: f32 = 236.0
     let splits = 0u64
     for e in list { if e.split { splits += 1 } }
-    let tall = clamp(list.len().to_f32() * 28.0 + splits.to_f32() * 9.0 + 12.0, 40.0, clamp(h - 60.0, 80.0, 420.0))
+    let tall = clamp(list.len().to_f32() * 28.0 + splits.to_f32() * 9.0 + 12.0, 40.0, clamp(h - 60.0, 80.0, 480.0))
     let layer = v.style(ui.Style { overlay: true, blocks_input: true })
     let card = v.style(floating(p, 13.0, false))
     v.stack("menu", ui.Box { h: .Fill, style: layer }) { mut v =>
@@ -376,6 +377,108 @@ priv fn ai_card(s: State, h: f32, p: Pal, mut v: ui.View<Msg>) {
         }
     }
     buttons(mut v) { mut v => btn(mut v, "ok", "Done", .Primary, p, .Dismiss) }
+}
+
+/// Copying rows: where to, what goes along, and which columns to hide.
+priv fn copy_card(s: State, h: f32, p: Pal, mut v: ui.View<Msg>) {
+    let k = s.copier
+    let j = k.job
+    let what = if j.picks.len() == 1 { "a row of ${j.table}" } else { "${j.picks.len()} rows of ${j.table}" }
+    if k.stage is .Pick | .Planning {
+        txt(mut v, "t", "Copy $what", 15.0, ui.FACE_SEMIBOLD, p.text)
+        words(mut v, "s", "Every row it depends on goes along. Nothing is written until you have seen what would be copied.", 12.5, ui.FACE_REGULAR, p.dim)
+        copy_error(k.error, "", p, mut v)
+        let all = copy_targets(s.saved.profiles, j.from)
+        if k.stage is .Planning {
+            v.row("wait", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+                ui.kit.spinner(mut v, "spin", 16.0, p.dim)
+                line(mut v, "t", "Comparing with ${j.to.name}…", 12.5, ui.FACE_REGULAR, p.dim)
+            }
+        } else if all.len() == 0 { words(mut v, "none", "There is nowhere to copy to. Add another ${j.from.engine.label()} connection that isn't read-only.", 12.5, ui.FACE_REGULAR, p.text) }
+        else {
+            v.scroll("list", ui.Box { h: .Fixed(clamp(all.len().to_f32() * 56.0, 56.0, clamp(h - 320.0, 112.0, 336.0))), gap: 6.0, pad: ui.Insets { left: 0.0, top: 0.0, right: 10.0, bottom: 0.0 } }) { mut v =>
+                let card = v.style(ui.Style { bg: .Some(p.well), hover_bg: .Some(p.hover), radius: 8.0, pad: ui.Insets.xy(12.0, 0.0) })
+                for i in 0..all.len() {
+                    let q = all[i]
+                    v.row_ix(i, ui.Box { h: .Fixed(50.0), align: .Center, gap: 10.0, style: card }) { mut v =>
+                        v.on_click(.CopyTo(q.id.clone()))
+                        let dot = v.style(ui.Style { bg: .Some(hue(q.color)), radius: 5.0 })
+                        v.row("d", ui.Box { w: .Fixed(10.0), h: .Fixed(10.0), style: dot }) { mut _v => {} }
+                        v.col("t", ui.Box { gap: 2.0 }) { mut v =>
+                            line(mut v, "n", q.name, 13.0, ui.FACE_MEDIUM, p.text)
+                            line(mut v, "s", q.target(), 11.5, ui.FACE_REGULAR, p.dim)
+                        }
+                        sym(mut v, "go", "chevron.right", 11.0, p.faint)
+                    }
+                }
+            }
+        }
+        buttons(mut v) { mut v => btn(mut v, "no", "Cancel", .Quiet, p, .Dismiss) }
+        return
+    }
+    let n = k.plan.count(.None, .New)
+    txt(mut v, "t", if n == 0 { "Nothing new for ${j.to.name}" } else { "Copy $n ${if n == 1 { "row" } else { "rows" }} to ${j.to.name}" }, 15.0, ui.FACE_SEMIBOLD, p.text)
+    line(mut v, "to", j.to.target(), 11.5, ui.FACE_REGULAR, p.faint)
+    let tall = 0.0f32
+    for i in 0..k.plan.tables.len() { tall += 44.0 + ((choices(k.plan, i) + 2) / 3).to_f32() * 26.0 + 6.0 }
+    v.scroll("list", ui.Box { h: .Fixed(clamp(tall, 50.0, clamp(h - 340.0, 120.0, 420.0))), gap: 6.0, pad: ui.Insets { left: 0.0, top: 0.0, right: 10.0, bottom: 0.0 } }) { mut v =>
+        let card = v.style(ui.Style { bg: .Some(p.well), radius: 8.0, pad: ui.Insets.xy(12.0, 0.0) })
+        for i in 0..k.plan.tables.len() {
+            let t = k.plan.tables[i]
+            let lines = (choices(k.plan, i) + 2) / 3
+            v.col_ix(i, ui.Box { h: .Fixed(44.0 + lines.to_f32() * 26.0), style: card }) { mut v =>
+                v.row("h", ui.Box { h: .Fixed(38.0), align: .Center, gap: 8.0 }) { mut v =>
+                    line(mut v, "n", t.name, 13.0, ui.FACE_MEDIUM, p.text)
+                    let fresh = k.plan.count(.Some(i), .New)
+                    let same = k.plan.count(.Some(i), .Same)
+                    let other = k.plan.count(.Some(i), .Other)
+                    if fresh > 0 { chip(mut v, "new", "$fresh new", p.green) }
+                    if same > 0 { chip(mut v, "same", "$same already there", p.dim) }
+                    if other > 0 { chip(mut v, "other", "$other there with other values, kept", p.amber) }
+                }
+                if lines > 0 { copy_columns(t, i, p, mut v) }
+            }
+        }
+    }
+    if n > 0 { words(mut v, "hide", "Ticked columns get made-up values. Vein ticks the ones whose name suggests personal data, so check the rest yourself.", 11.5, ui.FACE_REGULAR, p.dim) }
+    for i in 0..min_u64(k.plan.notes.len(), 4) { v.row_at("note", i, ui.Box {}) { mut v => words(mut v, "t", k.plan.notes[i], 11.5, ui.FACE_REGULAR, p.amber) } }
+    copy_error(k.error, "Nothing was copied. ", p, mut v)
+    buttons(mut v) { mut v =>
+        if k.stage is .Copying { ui.kit.spinner(mut v, "spin", 16.0, p.dim) }
+        btn(mut v, "no", if n == 0 { "Close" } else if k.stage is .Copying { "Hide" } else { "Cancel" }, .Quiet, p, .Dismiss)
+        if n > 0 { btn(mut v, "go", if k.stage is .Copying { "Copying…" } else { "Copy $n ${if n == 1 { "row" } else { "rows" }}" }, .Primary, p, if k.stage is .Copying { .Nop } else { .CopyGo }) }
+    }
+}
+
+/// How many columns of a table can be hidden. A table that gets no rows has none.
+priv fn choices(k: CopyPlan, table: u64) -> u64 {
+    if k.count(.Some(table), .New) == 0 { return 0 }
+    let n = 0u64
+    for c in k.tables[table].cols { if !c.fixed && !c.absent { n += 1 } }
+    n
+}
+
+priv fn copy_columns(t: CopyTable, at: u64, p: Pal, mut v: ui.View<Msg>) {
+    let open: Vec<u64> = []
+    for i in 0..t.cols.len() { if !t.cols[i].fixed && !t.cols[i].absent { open.push(i) } }
+    for r in 0..(open.len() + 2) / 3 {
+        v.row_at("r", r, ui.Box { h: .Fixed(26.0), align: .Center }) { mut v =>
+            for k in 0..3u64 {
+                v.row_at("c", k, ui.Box {}) { mut v =>
+                    if r * 3 + k < open.len() { let i = open[r * 3 + k]; check(mut v, "x", short_name(t.cols[i].name), t.cols[i].hide, p, .CopyHide(at, i)) }
+                }
+            }
+        }
+    }
+}
+
+priv fn short_name(s: str) -> str {
+    if s.len() <= 22 { return s.clone() }
+    "${slice_text(s, 0, prev_char(s, 21))}…"
+}
+
+priv fn copy_error(text: str, lead: str, p: Pal, mut v: ui.View<Msg>) {
+    if !text.is_empty() { words(mut v, "bad", "$lead$text", 12.5, ui.FACE_REGULAR, p.red) }
 }
 
 /// What a project folder's settings point to. Passwords are only said to be there.
