@@ -1,0 +1,368 @@
+/// Rehearsing a change: an UPDATE or DELETE runs in a transaction that stays open, so its rows can be
+/// looked at before and after, and then kept or rolled back.
+namespace vein
+
+/// Rows a rehearsal lists. The statement itself isn't limited.
+pub const REHEARSE_ROWS: u64 = 1000
+/// Rows stay locked meanwhile, so a rehearsal nobody answers is rolled back after this long.
+pub const REHEARSE_NS: u64 = 600_000_000_000
+
+/// What a statement says about the rows it changes.
+pub struct Change {
+    pub deletes: bool = false
+    /// As written, with its schema if it has one. Unquoted names keep their case.
+    pub schema: str = ""
+    pub table: str = ""
+    /// Everything between the verb and SET or WHERE: the table and its alias.
+    pub from: str = ""
+    /// From WHERE on, or "" for every row.
+    pub filter: str = ""
+    /// The columns an UPDATE sets.
+    pub sets: Vec<str> = []
+    /// Why its rows can't be told from the text, or "".
+    pub vague: str = ""
+}
+
+pub struct Rehearsal {
+    pub sql: str = ""
+    pub table: str = ""
+    pub deletes: bool = false
+    /// The transaction is open, and waits for an answer.
+    pub open: bool = false
+    pub error: str = ""
+    /// Rows the statement matched.
+    pub affected: u64 = 0
+    /// The rows as they were. Empty when they can't be listed, and `note` then says why.
+    pub before: ResultSet = ResultSet {}
+    /// What is different now.
+    pub edits: Vec<CellEdit> = []
+    pub gone: Vec<u64> = []
+    pub listed: bool = false
+    pub note: str = ""
+    /// What it does besides the listed rows.
+    pub also: str = ""
+}
+
+/// True for a statement that can be rehearsed.
+pub fn can_rehearse(sql: str, engine: Engine) -> bool {
+    let w = first_word(sql, engine)
+    if w == "update" || w == "delete" { return true }
+    if w != "with" { return false }
+    let depth = 0u64
+    for t in lex(sql, engine) {
+        let x = slice_text(sql, t.from, t.to)
+        if t.kind is .Punct { if x == "(" { depth += 1 } else if x == ")" && depth > 0 { depth -= 1 } }
+        if depth == 0 && t.kind is .Keyword { let l = std.text.ascii_lower_str(x); if l == "update" || l == "delete" { return true } }
+    }
+    false
+}
+
+/// A token that means something, with its bracket depth. An opening bracket has the depth around it.
+priv struct Part { text: str, low: str, kind: Tok, from: u64, to: u64, depth: u64 }
+
+priv fn parts_of(sql: str, engine: Engine) -> Vec<Part> {
+    let out: Vec<Part> = []
+    let depth = 0u64
+    for t in lex(sql, engine) {
+        if t.kind is .Space | .Comment { continue }
+        let text = slice_text(sql, t.from, t.to)
+        if t.kind is .Punct && text == ")" && depth > 0 { depth -= 1 }
+        let open = t.kind is .Punct && text == "("
+        // A quoted name is never a keyword.
+        let low = if t.kind is .Ident | .Text { "" } else { std.text.ascii_lower_str(text) }
+        out.push(Part { text: move text, low: move low, kind: t.kind, from: t.from, to: t.to, depth })
+        if open { depth += 1 }
+    }
+    out
+}
+
+/// The word at `i` when it isn't inside brackets, in lower case.
+priv fn low_at(p: Vec<Part>, i: u64) -> str { if i < p.len() && p[i].depth == 0 { p[i].low.clone() } else { "" } }
+
+priv fn is_name(p: Vec<Part>, i: u64) -> bool { i < p.len() && p[i].depth == 0 && p[i].kind is .Word | .Ident }
+
+/// The name in a token as the database knows it.
+priv fn known_name(t: Part, engine: Engine) -> str {
+    if t.kind is .Ident {
+        let q = slice_text(t.text, 0, 1)
+        return slice_text(t.text, 1, t.text.len() - 1).replace("$q$q", q)
+    }
+    if engine is .Postgres { t.low.clone() } else { t.text.clone() }
+}
+
+priv const MANY: str = "it involves more than one table"
+priv const ODD: str = "it's written in a way Vein doesn't follow"
+
+/// Reads an UPDATE or DELETE of one table. Anything it isn't sure of makes the change vague, because
+/// listing the wrong rows would be worse than listing none.
+pub fn read_change(sql: str, engine: Engine) -> Change {
+    let c = Change {}
+    let p = parts_of(sql, engine)
+    let i = 1u64
+    let verb = low_at(p, 0)
+    if verb == "with" { c.vague = "it starts with WITH"; return c }
+    c.deletes = verb == "delete"
+    if engine is .Mysql { while low_at(p, i) == "ignore" || low_at(p, i) == "low_priority" || low_at(p, i) == "quick" { i += 1 } }
+    if c.deletes { if low_at(p, i) == "from" { i += 1 } else { c.vague = MANY; return c } }
+    if i >= p.len() { c.vague = ODD; return c }
+    let begin = p[i].from
+    if engine is .Postgres && low_at(p, i) == "only" { i += 1 }
+    if !is_name(p, i) { c.vague = ODD; return c }
+    c.table = known_name(p[i], engine)
+    i += 1
+    if i + 1 < p.len() && p[i].text == "." {
+        if !is_name(p, i + 1) { c.vague = ODD; return c }
+        c.schema = std.mem.replace(mut c.table, known_name(p[i + 1], engine))
+        i += 2
+    }
+    if low_at(p, i) == "as" { i += 1 }
+    if is_name(p, i) { i += 1 }
+    c.from = slice_text(sql, begin, p[i - 1].to)
+    if !c.deletes {
+        if low_at(p, i) != "set" { c.vague = if low_at(p, i) == "," || low_at(p, i) == "join" || low_at(p, i) == "inner" || low_at(p, i) == "left" { MANY } else { ODD }; return c }
+        i += 1
+        loop {
+            // A name, perhaps after the table's, and then "=".
+            while i + 1 < p.len() && is_name(p, i) && p[i + 1].text == "." { i += 2 }
+            // A column can be called something that is a keyword elsewhere, such as comment.
+            if i + 1 >= p.len() || p[i].depth != 0 || !(p[i].kind is .Word | .Ident | .Keyword) || p[i + 1].text != "=" { c.vague = ODD; return c }
+            c.sets.push(known_name(p[i], engine))
+            i += 2
+            while i < p.len() && !(p[i].depth == 0 && (p[i].text == "," || ends_sets(p[i].low))) { i += 1 }
+            if i < p.len() && p[i].text == "," { i += 1; continue }
+            break
+        }
+    }
+    let next = low_at(p, i)
+    if next == "from" || next == "using" || next == "," || next == "join" { c.vague = MANY; return c }
+    if i < p.len() && next != "where" && next != "returning" { c.vague = if next == "limit" || next == "order" { "it has a LIMIT" } else { ODD }; return c }
+    if next == "where" {
+        let from = p[i].from
+        let to = p[i].to
+        while i < p.len() {
+            let w = low_at(p, i)
+            if w == "returning" { break }
+            if w == "limit" || w == "order" { c.vague = "it has a LIMIT"; return c }
+            if p[i].kind is .Func && " random rand uuid newid gen_random_uuid clock_timestamp nextval sleep pg_sleep ".contains(" ${p[i].low} ") { c.vague = "its WHERE gives a different answer each time"; return c }
+            to = p[i].to
+            i += 1
+        }
+        c.filter = slice_text(sql, from, to)
+    }
+    c
+}
+
+priv fn ends_sets(w: str) -> bool { w == "where" || w == "from" || w == "order" || w == "limit" || w == "returning" }
+
+/// Every name a statement mentions, in lower case.
+priv fn names_in(sql: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for t in parts_of(sql, .Mysql) {
+        if !(t.kind is .Word | .Ident | .Keyword | .Func) { continue }
+        let n = std.text.ascii_lower_str(known_name(t, .Mysql))
+        if !out.contains(n) { out.push(move n) }
+    }
+    out
+}
+
+/// The table that would keep its changes after a rollback, or "". MySQL has engines without
+/// transactions, and a trigger or a view can lead to one.
+priv fn keeps_changes(mut s: Session, sql: str) -> str needs { DbSys } fails { DbError } {
+    let bad = must(mut s, "select lower(table_name), engine from information_schema.tables where table_type = 'BASE TABLE' and lower(engine) not in ('innodb', 'ndbcluster', 'rocksdb', 'tokudb') and table_schema not in ('mysql', 'information_schema', 'performance_schema', 'sys')")?
+    if bad.rows.len() == 0 { return "" }
+    let names = names_in(sql)
+    let list = std.text.join([quote_text(n, .Mysql) for n in names], ", ")
+    for q in ["select action_statement from information_schema.triggers where lower(event_object_table) in ($list)", "select view_definition from information_schema.views where lower(table_name) in ($list)"] {
+        let r = must(mut s, q)?
+        for i in 0..r.rows.len() { for n in names_in(r.cell(i, 0)) { if !names.contains(n) { names.push(n.clone()) } } }
+    }
+    for i in 0..bad.rows.len() { if names.contains(bad.cell(i, 0)) { return "${bad.cell(i, 0)} (${bad.cell(i, 1)})" } }
+    ""
+}
+
+/// What a change does beyond its own rows, as far as the database says.
+priv fn reaches(mut s: Session, c: Change, schema: str) -> str needs { DbSys } {
+    let e = s.engine
+    if e is .Sqlite { return "" }
+    let sc = quote_text(schema, e)
+    let t = quote_text(c.table, e)
+    let rule = if c.deletes { "delete" } else { "update" }
+    let refs = s.run(match e {
+        .Mysql => "select distinct k.table_name, k.referenced_column_name from information_schema.key_column_usage k join information_schema.referential_constraints r on r.constraint_schema = k.constraint_schema and r.constraint_name = k.constraint_name and r.table_name = k.table_name where k.referenced_table_schema = $sc and k.referenced_table_name = $t and r.${rule}_rule in ('CASCADE', 'SET NULL', 'SET DEFAULT') order by 1"
+        _ => "select distinct cc.relname, a.attname from pg_constraint k join pg_class c on c.oid = k.confrelid join pg_namespace n on n.oid = c.relnamespace join pg_class cc on cc.oid = k.conrelid join pg_attribute a on a.attrelid = k.confrelid and a.attnum = any(k.confkey) where k.contype = 'f' and k.${if c.deletes { "confdeltype" } else { "confupdtype" }} in ('c', 'n', 'd') and n.nspname = $sc and c.relname = $t order by 1"
+    }, 1000)
+    let others: Vec<str> = []
+    for i in 0..refs.rows.len() { if (c.deletes || c.sets.contains(refs.cell(i, 1))) && !others.contains(refs.cell(i, 0)) { others.push(refs.cell(i, 0)) } }
+    let fired = s.run(match e {
+        .Mysql => "select count(*) from information_schema.triggers where event_object_schema = $sc and event_object_table = $t and event_manipulation = '$rule'"
+        _ => "select count(*) from pg_trigger g join pg_class c on c.oid = g.tgrelid join pg_namespace n on n.oid = c.relnamespace where not g.tgisinternal and g.tgenabled <> 'D' and n.nspname = $sc and c.relname = $t and g.tgtype & ${if c.deletes { "8" } else { "16" }} <> 0"
+    }, 1).cell(0, 0)
+    let out = ""
+    if others.len() > 0 { out.push("Rows in ${std.text.join(others, ", ")} that refer to these can go or change too.") }
+    if fired != "" && fired != "0" { if !out.is_empty() { out.push(" ") }; out.push("${c.table} has triggers, which can change other rows.") }
+    out
+}
+
+/// A connection for a rehearsal on a server. A query tab's own transaction stays out of it.
+pub fn rehearse_open(p: Profile, password: str) -> Session needs { DbSys } fails { DbError } {
+    let s = session_open(p, password, false)?
+    // Don't queue for long behind whoever has the rows. The server also gives up on its own a little
+    // after Vein would, in case this Mac is asleep by then.
+    let r = s.run(if p.engine is .Mysql { "SET SESSION lock_wait_timeout = 5, innodb_lock_wait_timeout = 5, wait_timeout = 660" } else { "SET lock_timeout = '5s'; SET idle_in_transaction_session_timeout = '11min'" }, 1)
+    if r.is_err() { let why = r.error.clone(); session_close(move s); fail DbError { message: why } }
+    s
+}
+
+priv fn begin(mut s: Session) -> str needs { DbSys } {
+    // Both reads and the change see the same rows.
+    s.run(match s.engine { .Sqlite => "BEGIN IMMEDIATE", .Mysql => "START TRANSACTION", .Postgres => "BEGIN ISOLATION LEVEL REPEATABLE READ" }, 1).error.clone()
+}
+
+priv fn plainly(why: str) -> str {
+    let low = std.text.ascii_lower_str(why)
+    if low.contains("lock wait timeout") || low.contains("lock timeout") || low.contains("database is locked") { return "Someone else is changing these rows. It can also be a query tab here with an open transaction. Finish that with COMMIT or ROLLBACK, and try again." }
+    if low.contains("within a transaction") { return "A transaction is still open on this connection. Commit it or roll it back first." }
+    why.clone()
+}
+
+priv fn was_stopped(why: str) -> bool { let low = std.text.ascii_lower_str(why); low.contains("interrupted") || low.contains("canceling statement") }
+
+/// A row's key as one text, to find the row again by.
+priv fn key_text(row: Vec<Option<str>>, at: Vec<u64>) -> str {
+    let out = ""
+    for k in at { let v = row[k].clone() ?? ""; out.push("${v.len()}:$v") }
+    out
+}
+
+priv fn key_sql(set: ResultSet, r: u64, at: Vec<u64>, e: Engine) -> str {
+    "(${std.text.join(["${quote_ident(set.cols[k].name, e)} = ${literal(set.rows[r][k], set.cols[k].kind, e)}" for k in at], " AND ")})"
+}
+
+/// Runs a change and leaves its transaction open when it worked. Otherwise nothing stays behind.
+/// `schema` is the one names without a schema are in.
+pub fn rehearse(mut s: Session, schema: str, sql: str) -> Rehearsal needs { DbSys } {
+    let r = Rehearsal { sql: sql.clone() }
+    let c = read_change(sql, s.engine)
+    r.table = c.table.clone()
+    r.deletes = c.deletes
+    let bad = try { rehearse_in(mut s, schema, c, mut r)?; "" } catch { e => e.message.clone() }
+    if !bad.is_empty() {
+        let left = if r.open { rehearse_end(mut s, false) } else { "" }
+        return Rehearsal { sql: sql.clone(), table: c.table.clone(), deletes: c.deletes, error: "${plainly(bad)}${if left.is_empty() { "" } else { " $left" }}" }
+    }
+    r
+}
+
+priv fn rehearse_in(mut s: Session, schema: str, c: Change, mut r: Rehearsal) needs { DbSys } fails { DbError } {
+    let e = s.engine
+    if e is .Mysql {
+        let stuck = keeps_changes(mut s, r.sql)?
+        if !stuck.is_empty() { fail DbError { message: "This can't be rehearsed, because $stuck doesn't support transactions. Its changes couldn't be rolled back." } }
+    }
+    let first = begin(mut s)
+    if !first.is_empty() { fail DbError { message: first } }
+    r.open = true
+    let own = if c.schema.is_empty() { schema.clone() } else { c.schema.clone() }
+    let why = c.vague.clone()
+    if e is .Sqlite && !c.schema.is_empty() && std.text.ascii_lower_str(c.schema) != "main" { why = "it's in an attached database" }
+    let at: Vec<u64> = []
+    let total = 0u64
+    if why.is_empty() {
+        let info = describe(mut s, own, c.table)?
+        let keys = [k.name.clone() for k in info.columns if k.pk]
+        for k in keys { for x in c.sets { if std.text.ascii_lower_str(k) == std.text.ascii_lower_str(x) { why = "it changes the primary key" } } }
+        for k in info.columns { if k.pk && kind_of(k.ty) is .Blob { why = "the primary key is binary" } }
+        if info.columns.len() == 0 { why = "Vein couldn't find ${c.table} in $own" }
+        if why.is_empty() && keys.len() == 0 && !c.deletes { why = "${c.table} has no primary key" }
+        if why.is_empty() {
+            // Locked right away, so what is read here is what the statement then changes.
+            let lock = if e is .Sqlite { "" } else { "\nFOR UPDATE" }
+            r.before = s.run("SELECT * FROM ${c.from} ${c.filter}\nLIMIT ${REHEARSE_ROWS + 1}$lock", REHEARSE_ROWS + 1)
+            total = r.before.rows.len()
+            if total > REHEARSE_ROWS { total = std.num.parse_u64(must(mut s, "SELECT count(*) FROM ${c.from} ${c.filter}")?.cell(0, 0)) ?? 0 }
+            if r.before.is_err() {
+                // A wait for a lock or a press of Stop ends it. Anything else only means there is no list.
+                if plainly(r.before.error) != r.before.error || was_stopped(r.before.error) { fail DbError { message: r.before.error.clone() } }
+                why = "Vein couldn't read them first"
+                let _ = s.run("ROLLBACK", 1)
+                let again = begin(mut s)
+                if !again.is_empty() { r.open = false; fail DbError { message: again } }
+            }
+            for k in keys { for i in 0..r.before.cols.len() { if r.before.cols[i].name == k { at.push(i) } } }
+            if why.is_empty() && at.len() != keys.len() { why = "its key isn't among the columns" }
+        }
+        r.also = reaches(mut s, c, own)
+    }
+    let done = must(mut s, r.sql)?
+    r.affected = if done.affected > 0 { done.affected.to_u64() } else { 0 }
+    if e is .Sqlite {
+        // The total has what triggers and foreign keys did as well.
+        r.affected = std.num.parse_u64(s.run("SELECT changes()", 1).cell(0, 0)) ?? 0
+        let more = done.affected - r.affected.to_i64()
+        if more > 0 { r.also = "$more more ${if more == 1 { "row" } else { "rows" }} changed through triggers or foreign keys." }
+    }
+    // A rule checked only at the end would otherwise refuse the commit.
+    if e is .Postgres { let _ = must(mut s, "SET CONSTRAINTS ALL IMMEDIATE")? }
+    if why.is_empty() && total != r.affected { why = "the rows Vein found first aren't the ones that changed" }
+    if why.is_empty() {
+        r.before.truncated = r.before.rows.len() > REHEARSE_ROWS
+        while r.before.rows.len() > REHEARSE_ROWS { let _ = r.before.rows.pop() ?? [] }
+        why = compare(mut s, c, at, mut r)?
+    }
+    r.listed = why.is_empty()
+    if !r.listed {
+        r.before = ResultSet {}
+        r.edits = []
+        r.gone = []
+        r.note = "The rows can't be listed, because $why."
+    }
+    r.before.sql = r.sql.clone()
+    r.before.elapsed_us = done.elapsed_us
+}
+
+/// Reads the rows again by their keys, and notes what is different. Returns why that isn't possible, or "".
+priv fn compare(mut s: Session, c: Change, at: Vec<u64>, mut r: Rehearsal) -> str needs { DbSys } fails { DbError } {
+    let e = s.engine
+    let n = r.before.rows.len()
+    // Without a key only a DELETE gets here, and as many rows went as were found.
+    if at.len() == 0 { for i in 0..n { r.gone.push(i) }; return "" }
+    let spot: Map<str, u64> = Map.new()
+    for i in 0..n { spot.insert(key_text(r.before.rows[i], at), i) }
+    let seen: Vec<bool> = [false for _ in 0..n]
+    let i = 0u64
+    while i < n {
+        let to = std.num.min(i + 200, n)
+        let keys = [key_sql(r.before, k, at, e) for k in i..to]
+        // The alias isn't needed here, and PostgreSQL's ONLY has to stay.
+        let now = must(mut s, "SELECT * FROM ${c.from} WHERE ${std.text.join(keys, " OR ")}")?
+        for j in 0..now.rows.len() {
+            let .Some(k) = spot.lookup(key_text(now.rows[j], at)) else { return "their keys changed" }
+            seen[k] = true
+            for f in 0..r.before.cols.len() { if now.rows[j][f] != r.before.rows[k][f] { r.edits.push(CellEdit { row: k, col: f, value: now.rows[j][f].clone() }) } }
+        }
+        i = to
+    }
+    for k in 0..n { if !seen[k] { if !c.deletes { return "some of them are gone afterwards" }; r.gone.push(k) } }
+    ""
+}
+
+/// Keeps or undoes what `rehearse` left open. Returns what went wrong, or "".
+pub fn rehearse_end(mut s: Session, keep: bool) -> str needs { DbSys } {
+    if !keep {
+        // A connection that is gone has rolled back by itself.
+        if s.dead() { return "" }
+        let r = s.run("ROLLBACK", 1)
+        if r.is_err() && !s.dead() { return r.error.clone() }
+        if s.engine is .Mysql && !s.dead() {
+            let w = s.run("SHOW WARNINGS", 100)
+            for i in 0..w.rows.len() { if w.cell(i, 1) == "1196" { return "Part of the change couldn't be undone, because a table it reached doesn't support transactions." } }
+        }
+        return ""
+    }
+    if s.dead() { return "Nothing was changed. The connection was lost, and the database undid it." }
+    let r = s.run("COMMIT", 1)
+    if !r.is_err() { return "" }
+    if s.dead() { return "The connection was lost during the commit. Look at the rows to see whether the change was kept." }
+    let _ = s.run("ROLLBACK", 1)
+    "Nothing was changed. ${r.error}"
+}

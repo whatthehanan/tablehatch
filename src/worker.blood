@@ -17,6 +17,10 @@ pub enum Req {
     Import(Job)
     /// Runs statements from `shape_sql`.
     Reshape { tab: u64, info: TableInfo, stmts: Vec<str> }
+    /// Runs a change and leaves its transaction open.
+    Rehearse { tab: u64, seq: u64, schema: str, sql: str }
+    /// Commits what `Rehearse` left open, or rolls it back.
+    Settle { tab: u64, keep: bool }
     /// Ends the import that is running, and undoes it.
     StopImport
     Disconnect
@@ -41,6 +45,9 @@ pub enum Body {
     Imported(Loaded)
     ReshapeOn { key: CancelKey }
     Reshaped { tab: u64, error: str }
+    RehearseOn { key: CancelKey }
+    Rehearsed { tab: u64, seq: u64, trial: Rehearsal }
+    Settled { tab: u64, kept: bool, error: str }
     Tested { error: str }
     CancelFailed { error: str }
 }
@@ -83,6 +90,11 @@ pub fn slot_worker(slot: u64, inbox: std.sync.Channel<Req>, out: std.sync.Sink<R
 priv fn serve(slot: u64, gen: u64, inbox: std.sync.Channel<Req>, out: std.sync.Sink<Reply>, move first: Session, move profile: Profile, move password: str) needs { DbSys } {
     let s = move first
     defer session_close(move s)
+    // The connection a rehearsal waits on, at most one. Closing it rolls the change back. SQLite has
+    // no second one, so there the change waits on `s` itself.
+    let held = Vec.new_linear<Session>()
+    defer close_all(move held)
+    let open = false
     let schema = ""
     try {
         let cat = load_catalog(mut s, "")?
@@ -130,6 +142,35 @@ priv fn serve(slot: u64, gen: u64, inbox: std.sync.Channel<Req>, out: std.sync.S
                 let error = reshape_apart(mut s, profile, password, info, stmts, |key| answer(out, slot, gen, .ReshapeOn { key }))
                 answer(out, slot, gen, .Reshaped { tab, error })
             }
+            .Rehearse { tab, seq, schema: sc, sql } => {
+                let trial = Rehearsal { sql: sql.clone(), error: "Another change is waiting. Commit or discard it first." }
+                if !open {
+                    if profile.engine is .Sqlite { trial = rehearse(mut s, "main", sql); open = trial.open }
+                    else {
+                        try {
+                            let own = rehearse_open(profile, password)?
+                            answer(out, slot, gen, .RehearseOn { key: own.cancel_key() })
+                            let bad = try { use_schema(mut own, sc)?; "" } catch { e => e.message.clone() }
+                            trial = if bad.is_empty() { rehearse(mut own, sc, sql) } else { Rehearsal { sql: sql.clone(), error: bad } }
+                            open = trial.open
+                            if open { held.push_linear(move own) } else { session_close(move own) }
+                        } catch { e => trial.error = e.message.clone() }
+                    }
+                }
+                answer(out, slot, gen, .Rehearsed { tab, seq, trial: move trial })
+            }
+            .Settle { tab, keep } => {
+                let error = "Nothing is waiting."
+                if open {
+                    if profile.engine is .Sqlite { error = rehearse_end(mut s, keep) }
+                    else {
+                        error = rehearse_end(mut held[0], keep)
+                        close_all(std.mem.replace(mut held, Vec.new_linear<Session>()))
+                    }
+                    open = false
+                }
+                answer(out, slot, gen, .Settled { tab, kept: keep, error })
+            }
             .Import(j) => {
                 let stop = false
                 let told = 0u64
@@ -149,6 +190,8 @@ priv fn serve(slot: u64, gen: u64, inbox: std.sync.Channel<Req>, out: std.sync.S
         }
     }
 }
+
+priv fn close_all(move list: Vec<Session>) needs { DbSys } { Vec.drain_with(move list) { move x => session_close(move x) } }
 
 pub fn run_all(mut s: Session, stmts: Vec<str>, limit: u64) -> Vec<ResultSet> needs { DbSys } {
     let out: Vec<ResultSet> = []

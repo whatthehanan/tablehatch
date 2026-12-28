@@ -53,6 +53,22 @@ pub fn Grid.fit_col(g: Grid, c: u64) -> f32 {
     clamp(most + 24.0, 64.0, 320.0)
 }
 
+/// Room for "old → new" where a value changed.
+pub fn Grid.fit_changes(mut g: Grid) {
+    for i in 0..g.edits.len() {
+        if i == 200 { break }
+        let w = clamp(text_w(g.change(g.edits[i].row, g.edits[i].col)) + 24.0, 64.0, 420.0)
+        if w > g.widths[g.edits[i].col] { g.widths[g.edits[i].col] = w }
+    }
+}
+
+/// A changed value before and after.
+pub fn Grid.change(g: Grid, row: u64, col: u64) -> str {
+    let was = match g.set.rows[row][col] { .Some(x) => preview(x), .None => "NULL" }
+    let now = match g.value(row, col) { .Some(x) => preview(x), .None => "NULL" }
+    "$was → $now"
+}
+
 /// About how wide a value draws in the grid's font. Only its start matters, since columns are capped.
 fn text_w(s: str) -> f32 {
     let w: f32 = 0.0

@@ -57,8 +57,11 @@ Then press ⌘O to open a SQLite file, or ⌘N to connect to a server.
 - Run one statement, a selection or everything. Each statement gets its own result.
 - Stop a slow query without freezing the window.
 - Vein asks before it runs a `DROP`, a `TRUNCATE`, or a `DELETE` or `UPDATE` without `WHERE`.
+- Rehearse an `UPDATE` or `DELETE`: Vein runs it in a transaction and shows each row before and after. Nothing is kept until you press **Commit**.
 - Saved queries, and a history of what you ran.
 - Open queries are kept when you disconnect or quit, and come back when you next connect.
+
+![An UPDATE being rehearsed in Vein, with the old and new value of each changed cell and buttons to discard or commit](docs/images/rehearse.png)
 
 ### Connections
 
@@ -76,6 +79,7 @@ Then press ⌘O to open a SQLite file, or ⌘N to connect to a server.
 | ⌘T | New query |
 | ⌘↩ | Run the statement at the cursor |
 | ⇧⌘↩ | Run everything |
+| ⌥⌘↩ | Rehearse the change at the cursor |
 | ⌘. | Stop |
 | ⌘F | Filter rows |
 | ⌘S | Commit staged changes, or save the query |
@@ -103,6 +107,8 @@ Before you do, know that the client can read **every** connection saved in Vein,
 - Only tables with a primary key can be edited.
 - The Structure view doesn't change primary keys, foreign keys or checks, and doesn't make new tables. Write SQL for those.
 - A query shows its first 5,000 rows.
+- A rehearsal really runs the statement, so its rows stay locked for others until you answer. Vein rolls it back after 10 minutes. On SQLite, nothing else runs on that connection meanwhile.
+- A rehearsal lists up to 1,000 rows of one table. For joins, `LIMIT`, a changed primary key, or an `UPDATE` of a table without one, it only counts them. MySQL tables without transactions, such as MyISAM, can't be rehearsed.
 - Files to import have to be UTF-8 text of at most 1 GB. Make a `mysqldump` of binary data with `--hex-blob`.
 - MySQL can't undo everything a dump does, so one that fails halfway leaves its first part behind. Vein says so before you run it.
 - Text boxes and the Structure and DDL views have no right-click menu yet.

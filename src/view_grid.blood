@@ -114,6 +114,7 @@ priv fn grid_rows(tab: Tab, g: Grid, first: u64, last: u64, skip: f32, h: f32, p
                         let unset = g.is_added(r) && !edited
                         let st = if gone { if kind is .Number { struck_number } else { struck } } else if value is .None { null } else if kind is .Number { number } else if kind is .Json | .Blob | .Time { quiet } else { plain }
                         let shown = match value { .None => if unset { "default" } else { "NULL" }, .Some(x) => preview(x) }
+                        if edited && tab.trial is .Some(_) { shown = g.change(r, i) }
                         let arrow = here && value is .Some(_) && tab.is_reference(i)
                         if part == wide && !edited && !here { v.text_box("${i}", shown, .Fixed(wide), .Fixed(ROW_H), st) }
                         else {

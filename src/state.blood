@@ -12,6 +12,24 @@ pub const COLORS: u64 = 8
 /// What a run was for. It travels in the low bits of the request number.
 @derive(Copy, Eq) pub enum Purpose { Query, Page, Count, Commit }
 
+/// A change that ran and waits for a yes or a no. Its rows are in the tab's grid.
+pub struct Trial {
+    pub sql: str
+    pub table: str = ""
+    pub affected: u64 = 0
+    /// Listed rows that are different now, and whether there is a list at all.
+    pub differ: u64 = 0
+    pub listed: bool = false
+    pub deletes: bool = false
+    /// Why there is no list, and what else changes.
+    pub note: str = ""
+    pub also: str = ""
+    pub since: u64 = 0
+    pub took_us: u64 = 0
+    /// The answer has been sent.
+    pub ending: bool = false
+}
+
 pub struct Tab {
     pub id: u64
     pub kind: TabKind = .Query
@@ -41,6 +59,7 @@ pub struct Tab {
     pub seq: u64 = 0
     pub running: bool = false
     pub ran: bool = false
+    pub trial: Option<Trial> = .None
     pub started: u64 = 0
     pub error: str = ""
 }
@@ -56,6 +75,8 @@ pub struct Conn {
     pub key: CancelKey = CancelKey { engine: .Sqlite, id: 0 }
     /// A second connection that is busy changing a table, for stopping it.
     pub side_job: Option<CancelKey> = .None
+    /// The tab with a rehearsal, from when it is sent until its transaction has ended.
+    pub trial: Option<u64> = .None
     pub catalog: Catalog = Catalog {}
     pub tabs: Vec<Tab> = []
     pub active: u64 = 0
@@ -117,7 +138,14 @@ pub enum Pending {
     Forget { name: str }
 }
 
-pub struct Confirm { pub title: str, pub body: str, pub button: str, pub then: Pending }
+pub struct Confirm {
+    pub title: str
+    pub body: str
+    pub button: str
+    pub then: Pending
+    /// Offers to rehearse it instead.
+    pub rehearse: bool = false
+}
 
 pub enum Overlay {
     None
@@ -209,7 +237,7 @@ pub enum Msg {
     PickPane(u64), FlipFilters, AddFilter, DropFilter(u64), FilterCol(u64, str), FilterOp(u64, u64), FilterText(u64, str), ApplyFilters, ClearFilters, FilterOn(u64), FilterValue(bool)
     Page(i64), SortCol(u64), SortTo(u64, bool), Unsort, FitCol(u64), AddRow, CopyRow, DeleteRows, Commit, Discard
     Grid(Gr, f32, f32), Head(f32, u32), HeadDrag(f32), HeadUp, Draft(str), DraftDone(i64, i64), DraftDrop, SetNull, EditCell, EditBig, SaveBig, Follow(u64), PickField(u64)
-    Editor(Ed, f32, f32), PickHint(u64), Run(bool), RunStatement, Stop, Format, SaveQuery, SaveAsText(str), SaveAsDone, SplitDrag(f32), PickResult(u64)
+    Editor(Ed, f32, f32), PickHint(u64), Run(bool), RunStatement, Rehearse, Stop, Format, SaveQuery, SaveAsText(str), SaveAsDone, SplitDrag(f32), PickResult(u64)
     OpenText(str), OpenSaved(u64), ForgetSaved(str), ClearHistory
     FlipInspector, FlipTheme, Palette, PaletteText(str), PaletteMove(i64), PaletteGo(Option<u64>), Shortcuts
     Export(Format), CopyAs(Format), CopyCell, CopyValues, CopyRows, CopyColumn(u64), CopyText(str), PasteCell(str)
@@ -262,6 +290,12 @@ pub fn State.waiting(s: State) -> bool {
     false
 }
 
+/// A change waits for an answer, so the time it has waited shows and runs out.
+pub fn State.rehearsing(s: State) -> bool {
+    for c in s.conns { for t in c.tabs { if t.trial is .Some(_) { return true } } }
+    false
+}
+
 /// Changes whenever the open query tabs do: their number, their order, their names or their text.
 pub fn State.tabs_mark(s: State) -> u64 {
     let m = 0u64
@@ -305,7 +339,26 @@ pub fn Tab.pages(t: Tab) -> Option<u64> {
 }
 
 /// The tab holds something that closing would lose.
-pub fn Tab.dirty(t: Tab) -> bool { t.kind is .Table && (t.grids[0].pending() > 0 || t.shape is .Some(_)) }
+pub fn Tab.dirty(t: Tab) -> bool { t.trial is .Some(_) || (t.kind is .Table && (t.grids[0].pending() > 0 || t.shape is .Some(_))) }
+
+/// The one statement a rehearsal would run: the selection, or what the caret is in.
+pub fn Tab.candidate(t: Tab, engine: Engine) -> Option<str> {
+    if !(t.kind is .Query) { return .None }
+    let some = t.editor.has_selection()
+    let source = if some { t.editor.selected() } else { t.editor.text.clone() }
+    let spans = split(source, engine)
+    if some && spans.len() != 1 { return .None }
+    let .Some(sp) = statement_at(spans, if spans.len() == 1 { spans[0].from } else { t.editor.caret }) else { return .None }
+    let sql = slice_text(source, sp.from, sp.to)
+    if can_rehearse(sql, engine) { .Some(sql) } else { .None }
+}
+
+/// Why something that writes, or on SQLite anything at all, has to wait for a rehearsal, or "".
+pub fn Conn.held(c: Conn) -> str {
+    let .Some(id) = c.trial else { return "" }
+    for t in c.tabs { if t.id == id { return "A change is waiting in ${t.title}. Commit or discard it first." } }
+    "A change is still being rolled back. Try again in a moment."
+}
 
 /// Why the structure of this tab can't be changed, or "".
 pub fn Tab.fixed(t: Tab, read_only: bool) -> str {
@@ -467,6 +520,7 @@ pub fn State.menu_entries(s: State, what: MenuOf) -> Vec<Entry> {
             out.push(Entry { label: "Paste", note: "⌘V", icon: "doc.on.clipboard", msg: press_cmd('v') })
             out.push(Entry { label: "Select all", note: "⌘A", icon: "selection.pin.in.out", msg: press_cmd('a') })
             out.push(Entry { label: if some { "Run selection" } else { "Run statement" }, note: "⌘↩", icon: "play", msg: .Run(false), split: true })
+            if !s.conns[c].profile.read_only && s.conns[c].tabs[t].candidate(s.conns[c].profile.engine) is .Some(_) { out.push(Entry { label: "Rehearse the change", note: "⌥⌘↩", icon: "eye", msg: .Rehearse }) }
             out.push(Entry { label: "Format", icon: "text.alignleft", msg: .Format })
         }
         .Object(i) => {
