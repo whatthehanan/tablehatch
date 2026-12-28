@@ -96,6 +96,10 @@ pub struct Form {
     pub touched: bool = false
     pub existing: bool = false
     pub create: bool = false
+    /// Where a project's settings had this database, or "". The password from there is only stored
+    /// when `keep` is on.
+    pub found: str = ""
+    pub keep: bool = false
     pub testing: bool = false
     pub ok: bool = false
     pub note: str = ""
@@ -167,6 +171,15 @@ pub enum Overlay {
     Ai
     /// The assistant.
     Ask
+    /// The databases of a project folder.
+    Project
+}
+
+/// A project folder that was looked through.
+pub struct Project {
+    pub path: str = ""
+    pub busy: bool = false
+    pub scan: Scan = Scan {}
 }
 
 /// The assistant's conversation, and its settings while they are being changed.
@@ -203,6 +216,7 @@ pub struct State {
     pub proposals: Vec<Proposal> = []
     pub ai_log: Vec<AiCall> = []
     pub asker: Asker = Asker {}
+    pub project: Project = Project {}
     /// The home folder, to spell out a leading ~.
     pub home: str = ""
     /// The query tabs of every connection, open or not, as last collected by `keep_tabs`.
@@ -262,7 +276,7 @@ pub enum Gr {
 pub enum Msg {
     Nop, Tick, KeepTabs, Quit, FocusNow, Released
     Home, PickConn(u64), OpenProfile(str), NewProfile, EditProfile(str), CloneProfile(str), RemoveProfile(str), CloseConn, Reconnect, OpenFile
-    Field(FormField, str), PickEngine(u64), PickColor(u64), FlipTls, FlipSsh, FlipReadOnly, FlipCreate, FormBrowse(FormField), FormTest, FormSave(bool)
+    Field(FormField, str), PickEngine(u64), PickColor(u64), FlipTls, FlipSsh, FlipReadOnly, FlipCreate, FormBrowse(FormField), FlipKeep, FormTest, FormSave(bool), OpenProject, ScanProject(str), PickFound(u64)
     Dismiss, Yes, OpenMenu(Menu), PickMenu(u64), HeadMenu(f32, f32, f32), FieldMenu(u64, f32, f32), ConnMenu(u64, f32, f32), EditorMenu { line: u64, col: u64, x: f32, y: f32 }
     PickSide(u64), Search(str), OpenObject(u64), PickSchema(str), Refresh, SideDrag(f32)
     PickTab(u64), CloseTab(u64), CloseOthers(u64), NewQuery, StepTab(i64)
@@ -298,6 +312,7 @@ pub enum Fx {
     LoadPassword { id: str }
     ChooseFile { into: Option<FormField> }
     WriteFile { name: str, ext: str, text: str }
+    ChooseProject
     ChooseImport { csv: bool, table: str }
     /// Looks for proposals, and reads the log as well when it is on screen.
     ReadInbox { log: bool }
@@ -328,7 +343,7 @@ pub fn State.here(s: State) -> Option<(u64, u64)> {
 
 pub fn State.waiting(s: State) -> bool {
     if s.toasts.len() > 0 { return true }
-    if s.form.testing || s.asker.busy > 0 { return true }
+    if s.form.testing || s.asker.busy > 0 || s.project.busy { return true }
     for c in s.conns { if c.queued > 0 { return true } }
     false
 }
@@ -620,6 +635,7 @@ pub fn State.palette_entries(s: State, text: str) -> Vec<Entry> {
     for p in s.saved.profiles { all.push(Entry { label: p.name.clone(), note: "Connect", icon: "bolt.horizontal", msg: .OpenProfile(p.id.clone()) }) }
     all.push(Entry { label: "New connection", note: "⌘N", icon: "plus", msg: .NewProfile })
     all.push(Entry { label: "Open SQLite file", note: "⌘O", icon: "folder", msg: .OpenFile })
+    all.push(Entry { label: "Open project folder", note: "⇧⌘O", icon: "folder.badge.gearshape", msg: .OpenProject })
     all.push(Entry { label: if s.saved.light { "Use dark theme" } else { "Use light theme" }, icon: "circle.lefthalf.filled", msg: .FlipTheme })
     all.push(Entry { label: "Ask AI", note: "⌘J", icon: "text.bubble", msg: .Ask })
     all.push(Entry { label: "Assistant settings", icon: "gearshape", msg: .AskSetup })

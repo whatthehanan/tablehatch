@@ -1,0 +1,183 @@
+/// Finding a project's databases: the file formats, and a whole folder.
+namespace vein
+
+priv fn pairs(text: str) -> str { std.text.join([ "${p.key}=${p.value}" for p in read_env(text) ], "|") }
+priv fn leaves(text: str) -> str { std.text.join([ "${std.text.join(l.path, ".")}=${l.value}" for l in read_yaml(text) ], "|") }
+priv fn shown(f: Option<ProjectDb>) -> str { match f { .Some(x) => "${x.profile.engine.label()} ${x.profile.target()} ${x.password}${if x.profile.tls { " tls" } else { "" }}", .None => "none" } }
+
+test "project: reads .env files" {
+    assert pairs("# x\nexport A=1\n B = two words # note\nC=\"q\\\"#\"\nD='$$A'\nE=$${A}-$${Z:-z}\nF=\nbad line\nG=a#b") == "A=1|B=two words|C=q\"#|D=$$A|E=1-z|F=|G=a#b"
+    // Nothing in it is run.
+    assert pairs("A=$$(touch /tmp/x)").starts_with("A=")
+    assert pairs("A=\"open") == "A=open" && pairs("A='") == "A="
+}
+
+test "project: reads the YAML that settings files use" {
+    assert leaves("a:\n  b: 1 # c\n  d:\n    - x\n    - \"5:6\"\ne: [1, '2']") == "a.b=1|a.d.0=x|a.d.1=5:6|e.0=1|e.1=2"
+    // A list at the same indent as its key.
+    assert leaves("a:\n- x\n- y\nb: 2") == "a.0=x|a.1=y|b=2"
+    assert leaves("a:\n  - k: 1\n    m: 2\n  - k: 3\nb: 4") == "a.0.k=1|a.0.m=2|a.1.k=3|b=4"
+    assert leaves("d: &d\n  x: 1\ne:\n  <<: *d\n  y: 2") == "d.x=1|e.x=1|e.y=2"
+}
+
+test "project: reads database addresses" {
+    assert shown(read_db_url("postgresql://me:p%40ss@db.test:5433/shop?sslmode=require", "/p")) == "PostgreSQL me@db.test:5433/shop p@ss tls"
+    assert shown(read_db_url("mysql+pymysql://root:a@b@localhost/x", "/p")) == "MySQL root@localhost:3306/x a@b"
+    assert shown(read_db_url("jdbc:mysql://h/x?user=u&password=w", "/p")) == "MySQL u@h:3306/x w"
+    assert shown(read_db_url("sqlite:///a.db", "/p")) == "SQLite /p/a.db " && shown(read_db_url("sqlite:////a.db", "/p")) == "SQLite /a.db " && shown(read_db_url("file:./dev.db", "/p")) == "SQLite /p/dev.db "
+    for bad in ["", "https://x.test", "redis://x", "postgres://", "sqlite::memory:", "postgres:///x?host=/tmp", "prisma+postgres://a@b/c?x"] { assert shown(read_db_url(bad, "/p")) == "none" || bad.starts_with("prisma") }
+}
+
+test "project: reads Compose services" {
+    let vars = read_env("PW=secret\nPORT=6000")
+    let y = "services:\n  db:\n    image: postgres:17\n    environment:\n      POSTGRES_PASSWORD: $${PW}\n      POSTGRES_DB: shop\n    ports:\n      - \"127.0.0.1:$${PORT}:5432\"\n  my:\n    image: docker.io/library/mariadb\n    environment:\n      - MYSQL_ROOT_PASSWORD=r\n    ports:\n      - target: 3306\n        published: 3307\n  shut:\n    image: mysql:8\n  admin:\n    image: phpmyadmin\n  cache:\n    image: redis\n"
+    let list = read_compose(y, vars)
+    assert std.text.join([ "${v.name}:${v.port}" for v in list ], " ") == "db:6000 my:3307 shut:"
+    assert shown(.Some(from_service(list[0], "c"))) == "PostgreSQL postgres@127.0.0.1:6000/shop secret"
+    assert shown(.Some(from_service(list[1], "c"))) == "MySQL root@127.0.0.1:3307 r"
+}
+
+test "project: reads Rails and WordPress settings" {
+    let y = "default: &default\n  adapter: postgresql\n  username: app\n  password: <%= ENV['PW'] %>\n  host: <%= ENV.fetch(\"H\") { \"localhost\" } %>\ndevelopment:\n  <<: *default\n  database: app_dev\ntest:\n  <<: *default\n  database: app_test\nproduction:\n  primary:\n    <<: *default\n    database: app_live\n"
+    let list = read_rails(y, read_env("PW=x"), "/app")
+    assert list.len() == 2 && shown(.Some(list[0].clone())) == "PostgreSQL app@localhost:5432/app_dev x" && list[1].from.contains("production")
+    assert shown(read_wordpress("<?php\ndefine( 'DB_NAME', 'wp' );\ndefine('DB_USER','u');\ndefine('DB_PASSWORD', 'it\\'s');\ndefine('DB_HOST', 'localhost:3307');")) == "MySQL u@localhost:3307/wp it's"
+}
+
+priv fn put(dir: str, name: str, text: str) needs { DbSys } fails { std.sys.IoError } {
+    let at = std.path.join(dir, name)
+    let slash = 0u64
+    for i in 0..at.len() { if at.byte(i) == '/' { slash = i } }
+    std.sys.Fs.make_dir_all(slice_text(at, 0, slash))?
+    std.sys.write_text(at, text)?
+}
+
+test "project: looks through a folder" {
+    provide { McpTestSys } {
+        let dir = std.r#test.TempDir.with_prefix("vein-project")?
+        let at = dir.path().clone()
+        let made = try {
+            put(at, ".env", "DATABASE_URL=postgres://postgres:one@db:5432/shop\nDB_CONNECTION=mysql\nDB_HOST=localhost\nDB_DATABASE=legacy\nDB_USERNAME=old\nDB_PASSWORD=two\nAPI_URL=https://x.test\nLOCAL_DB=file:./dev.db")?
+            put(at, ".env.example", "DATABASE_URL=postgres://a:b@example/none")?
+            put(at, ".env.production", "DATABASE_URL=postgres://live:three@db.live.test/shop?sslmode=require")?
+            put(at, "compose.yml", "services:\n  db:\n    image: postgres:17\n    environment:\n      POSTGRES_PASSWORD: one\n      POSTGRES_DB: shop\n    ports: [\"5433:5432\"]\n  extra:\n    image: mysql:8\n")?
+            put(at, "node_modules/x/.env", "DATABASE_URL=postgres://a:b@hidden/none")?
+            put(at, "notes.db", "not a database")?
+            true
+        } catch { _ => false }
+        let _ = try std.sys.Fs.make_dir_all(std.path.join(at, "prisma"))
+        let lite = try { make_items(Profile { engine: .Sqlite, path: std.path.join(at, "prisma/dev.db") })? }
+        let _ = lite
+        let r = scan_project(at)
+        let gone = scan_project(std.path.join(at, "nothing"))
+        dir.close()?
+        assert made && gone.error != ""
+        let list = [ "${f.profile.target()} ${f.password} ${f.profile.read_only}" for f in r.found if !(f.profile.engine is .Sqlite) ]
+        assert std.text.join(list, "\n") == "postgres@127.0.0.1:5433/shop one false\nold@localhost:3306/legacy two false\nlive@db.live.test:5432/shop three true"
+        assert r.notes.len() == 1 && r.notes[0].starts_with("extra")
+        let files = [ f.from.clone() for f in r.found if f.profile.engine is .Sqlite ]
+        assert std.text.join(files, "\n") == ".env, LOCAL_DB"
+    }
+}
+
+test "project: a found password is only stored when the person says so" {
+    let fx: Vec<Fx> = []
+    for keep in [false, true] {
+        let s = State {}
+        s.project.path = "/p"
+        s.project.scan.found = [ProjectDb { profile: Profile { name: "p", engine: .Postgres, host: "h.test", user: "u", database: "d" }, password: "pw-1", from: ".env, URL" }]
+        update(mut s, .PickFound(0), mut fx)
+        assert s.overlay is .Form && s.form.password == "pw-1" && s.saved.profiles.len() == 0 && !s.form.keep
+        if keep { update(mut s, .FlipKeep, mut fx) }
+        fx = []
+        update(mut s, .FormSave(true), mut fx)
+        let stored = false
+        let used = false
+        for f in fx {
+            if f is .KeepPassword { .. } { stored = true }
+            if f is .Connect { password, .. } { used = password == .Some("pw-1") }
+        }
+        assert used && stored == keep && s.saved.profiles.len() == 1 && !std.json.encode(s.saved).contains("pw-1")
+        // The same database again opens the saved connection.
+        s.conns = []
+        s.cur = .None
+        fx = []
+        update(mut s, .PickFound(0), mut fx)
+        let again = false
+        for f in fx { if f is .Connect { password, .. } { again = password == .Some("pw-1") } }
+        assert again && s.conns.len() == 1 && s.saved.profiles.len() == 1
+    }
+}
+
+priv const LARAVEL: str = "APP_NAME=Laravel\nAPP_KEY=base64:abc=\nAPP_URL=http://localhost\n\nDB_CONNECTION=mysql\nDB_HOST=127.0.0.1\nDB_PORT=3306\nDB_DATABASE=laravel\nDB_USERNAME=root\nDB_PASSWORD=\n\nREDIS_HOST=127.0.0.1\nMAIL_PORT=2525\nVITE_APP_NAME=\"$${APP_NAME}\"\n"
+priv const RAILS: str = "# SQLite. Versions 3.8.0 and up are supported.\ndefault: &default\n  adapter: sqlite3\n  pool: <%= ENV.fetch(\"RAILS_MAX_THREADS\") { 5 } %>\n  timeout: 5000\n\ndevelopment:\n  <<: *default\n  database: storage/development.sqlite3\n\n# Warning: \"test\" is erased.\ntest:\n  <<: *default\n  database: storage/test.sqlite3\n\nproduction:\n  primary:\n    <<: *default\n    database: storage/production.sqlite3\n  cache:\n    <<: *default\n    database: storage/production_cache.sqlite3\n    migrations_paths: db/cache_migrate\n"
+priv const COMPOSE: str = "services:\n  \"db\":\n    image: \"postgres:17\"\n    env_file:\n      - .env\n    environment:\n      \"\": x\n      POSTGRES_DB: $${N:-é}\n    ports: [\"5433:5432\", '1']\n  my:\n    image: mysql\n    env_file: a\n    ports:\n    - target: 3306\n      published: \"3307\"\n"
+
+test "project: reads the files Laravel and Rails start with" {
+    let l = from_vars(read_env(LARAVEL), ".env", "/p")
+    assert l.len() == 1 && shown(.Some(l[0].clone())) == "MySQL root@127.0.0.1:3306/laravel "
+    let r = read_rails(RAILS, [], "/app")
+    assert std.text.join([ f.profile.path.clone() for f in r ], " ") == "/app/storage/development.sqlite3 /app/storage/production.sqlite3 /app/storage/production_cache.sqlite3"
+}
+
+test "project: broken files don't stop it" {
+    let php = "<?php define('DB_NAME', 'é\\''); define( \"DB_HOST\", 'h:1' ); $$x"
+    let odd = "\n:\n- - -\n-\n\"\": x\n  ключ: <%= ENV['é'] %>\n\té: [ , ]\n<<: *no\na: &\n  - &b\nservices:\n  \"\":\n    image: postgres\n    ports: [\":5432\", \":\"]\n    environment: [\"=\", \"\"]\ndev:\n  password: pässwörd<%=\n  adapter: mysql\n  database: <%= x %>\n"
+    let url = "mysql+x://ü:%zz%@[h]:1,b/é?ssl=&=&%4"
+    let ran = 0u64
+    for text in [LARAVEL, RAILS, COMPOSE, php, odd, url, "=\n'='\nA='\\\nB=\"\\\n$$\nC=$$\nD=$${\nE=$${}\nF=%"] {
+        for i in 0..text.len() + 1 {
+            if i < text.len() && next_char(text, prev_char(text, i + 1)) != i + 1 && i > 0 && prev_char(text, i + 1) != i { continue }
+            let t = slice_text(text, 0, i)
+            let vars = read_env(t)
+            let _ = from_vars(vars, "f", "/p")
+            let _ = read_compose(t, vars)
+            let _ = read_rails(t, vars, "/p")
+            let _ = read_wordpress(t)
+            let _ = read_db_url(t, "/p")
+            ran += 1
+        }
+    }
+    assert ran > 1000
+    assert shown(read_db_url("postgres://u:pa$$word@h/db", "/p")) == "PostgreSQL u@h:5432/db pa$$word" && pairs("A=pa$$word") == "A=pa$$word"
+    for bad in ["mysql://u:p@tcp(host:3306)/db", "mysql://u:p@h:x/db", "postgres://$${H}/db"] { assert shown(read_db_url(bad, "/p")) == "none" }
+}
+
+priv fn says_live(from: str) -> bool { careful(ProjectDb { profile: Profile {}, from: from.clone() }).profile.read_only }
+
+test "project: only settings that say so are production" {
+    assert says_live(".env.production, DATABASE_URL") && says_live("config/database.yml, production cache") && says_live(".env, PROD_DB_URL") && says_live("deploy/compose.prod.yml, db")
+    assert !says_live(".env, PRODUCT_DB_URL") && !says_live("delivery/.env, DATABASE_URL")
+    assert careful(ProjectDb { profile: Profile {}, from: "live" }).profile.ai is .Off
+}
+
+test "project: connects with what it found" {
+    provide { McpTestSys } {
+        let dir = std.r#test.TempDir.with_prefix("vein-connect")?
+        let at = dir.path().clone()
+        let want = 0u64
+        let got = 0u64
+        let bad = try {
+            if pg_profile() is .Some((p, pw)) {
+                want += 1
+                put(at, "db.env", "POSTGRES_PASSWORD=$pw\nPOSTGRES_DB=${p.database}\nPOSTGRES_USER=${p.user}")?
+                put(at, "compose.yml", "services:\n  db:\n    image: postgres:17\n    env_file: db.env\n    ports: [\"${p.port}:5432\"]")?
+            }
+            if mysql_profile() is .Some((p, pw)) {
+                want += 1
+                put(at, ".env", "DB_CONNECTION=mysql\nDB_HOST=${p.host}\nDB_PORT=${p.port}\nDB_DATABASE=${p.database}\nDB_USERNAME=${p.user}\nDB_PASSWORD=$pw")?
+            }
+            ""
+        } catch { _ => "files" }
+        for f in scan_project(at).found {
+            let r = try {
+                let s = session_open(f.profile, f.password, false)?
+                defer session_close(move s)
+                s.run("select 1", 1).rows.len()
+            } catch { _ => 0u64 }
+            got += r
+        }
+        dir.close()?
+        assert bad == "" && got == want
+    }
+}

@@ -41,6 +41,7 @@ priv fn shortcuts(s: State, mut v: ui.View<Msg>) {
     if !(s.overlay is .None) { v.key(.Escape, ui.Mods {}, .Dismiss); return }
     v.key(.Char { ch: 'n' }, cmd, .NewProfile)
     v.key(.Char { ch: 'o' }, cmd, .OpenFile)
+    v.key(.Char { ch: 'o' }, both, .OpenProject)
     if s.cur is .None { return }
     v.key(.Char { ch: 't' }, cmd, .NewQuery)
     v.key(.Char { ch: 'w' }, cmd, .CloseTab(0xffff))
@@ -421,12 +422,13 @@ pub fn pretty(x: str) -> str { if x.len() > 20000 { x.clone() } else { try { std
 priv fn home(s: State, h: f32, p: Pal, mut v: ui.View<Msg>) {
     v.scroll("home", ui.Box { h: .Fixed(h) }) { mut v =>
         v.col("c", ui.Box { align: .Center, pad: ui.Insets { left: 24.0, top: 84.0, right: 24.0, bottom: 40.0 } }) { mut v =>
-            v.col("in", ui.Box { max_w: 620.0, gap: 0.0 }) { mut v =>
+            v.col("in", ui.Box { max_w: 680.0, gap: 0.0 }) { mut v =>
                 v.row("head", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
                     v.col("t", ui.Box { gap: 3.0 }) { mut v =>
                         txt(mut v, "a", "Connections", 22.0, ui.FACE_SEMIBOLD, p.text)
-                        txt(mut v, "b", if s.saved.profiles.len() == 0 { "Connect to SQLite, MySQL or PostgreSQL." } else { "Open as many as you like. Each keeps its own tabs." }, 13.0, ui.FACE_REGULAR, p.dim)
+                        txt(mut v, "b", if s.saved.profiles.len() == 0 { "SQLite, MySQL or PostgreSQL." } else { "Open as many as you like." }, 13.0, ui.FACE_REGULAR, p.dim)
                     }
+                    btn_with(mut v, "project", "folder.badge.gearshape", "Project", "⇧⌘O", .Plain, p, .OpenProject)
                     btn_with(mut v, "file", "folder", "Open file", "⌘O", .Plain, p, .OpenFile)
                     btn_with(mut v, "new", "plus", "New connection", "⌘N", .Primary, p, .NewProfile)
                 }
@@ -464,8 +466,9 @@ priv fn home(s: State, h: f32, p: Pal, mut v: ui.View<Msg>) {
 priv fn first_run(p: Pal, mut v: ui.View<Msg>) {
     let card = v.style(ui.Style { bg: .Some(p.raised.with_alpha(0.55)), radius: 10.0, border: .Some(p.line), border_w: 1.0 })
     v.col("first", ui.Box { style: card, h: .Fixed(220.0) }) { mut v =>
-        blank(mut v, 218.0, "cylinder.split.1x2", "Nothing here yet", "Add a server, or open a SQLite file to look around.", p) { mut v =>
-            btn(mut v, "new", "New connection", .Primary, p, .NewProfile)
+        blank(mut v, 218.0, "cylinder.split.1x2", "Nothing here yet", "Open a project folder and Vein finds its databases, or add one yourself.", p) { mut v =>
+            btn(mut v, "project", "Open a project", .Primary, p, .OpenProject)
+            btn(mut v, "new", "New connection", .Plain, p, .NewProfile)
             btn(mut v, "file", "Open a SQLite file", .Plain, p, .OpenFile)
         }
     }

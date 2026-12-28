@@ -25,6 +25,8 @@ pub enum Req {
     StopImport
     Disconnect
     Test { profile: Profile, password: str }
+    /// Looks for a project's databases.
+    Scan { path: str }
     Cancel { profile: Profile, password: str, key: CancelKey }
     /// These three are for `ask_worker`.
     Ask(AskJob)
@@ -53,6 +55,7 @@ pub enum Body {
     Rehearsed { tab: u64, seq: u64, trial: Rehearsal }
     Settled { tab: u64, kept: bool, error: str }
     Tested { error: str }
+    Scanned { path: str, scan: Scan }
     CancelFailed { error: str }
     /// The assistant reads on this connection, for stopping it.
     AskOn { key: CancelKey }
@@ -88,6 +91,7 @@ pub fn slot_worker(slot: u64, inbox: std.sync.Channel<Req>, out: std.sync.Sink<R
                 } catch { e => e.message.clone() }
                 answer(out, slot, 0, .Tested { error })
             }
+            .Scan { path } => { let scan = scan_project(path); answer(out, slot, 0, .Scanned { path, scan: move scan }) }
             .Cancel { profile, password, key } => {
                 try { cancel_remote(profile, password, key)? } catch { e => answer(out, slot, 0, .CancelFailed { error: e.message.clone() }) }
             }
