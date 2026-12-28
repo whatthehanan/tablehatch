@@ -323,7 +323,7 @@ priv fn query_tab(s: State, c: u64, t: u64, w: f32, h: f32, p: Pal, mut v: ui.Vi
         let st = fill(mut v, p.accent.with_alpha(if p.dark { 0.12 } else { 0.1 }))
         v.row("why", ui.Box { h: .Fixed(why_h), align: .Center, gap: 8.0, pad: ui.Insets.xy(12.0, 0.0), style: st }) { mut v =>
             sym(mut v, "i", "sparkles", 12.0, p.accent)
-            line(mut v, "t", "Proposed by an AI client: ${preview(q.reason)}", 12.5, ui.FACE_MEDIUM, p.text)
+            line(mut v, "t", "Proposed by AI: ${preview(q.reason)}", 12.5, ui.FACE_MEDIUM, p.text)
             if !q.schema.is_empty() { chip(mut v, "sc", "in ${q.schema}", p.accent) }
             btn(mut v, "no", "Decline", .Quiet, p, .Decline(q.id.clone()))
         }

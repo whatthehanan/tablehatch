@@ -74,6 +74,7 @@ The tests for encrypted connections and SSH tunnels need more, and are also skip
 | --- | --- |
 | `VEIN_TEST_CA` | The CA file that signed the servers' certificates. They must be valid for the host you use, but not for `0.0.0.0` |
 | `VEIN_TEST_MYSQL_TLS`, `VEIN_TEST_PG_TLS` | Servers with TLS on, in the same form as above |
+| `VEIN_TEST_AI` | `http://127.0.0.1:33973`, with `python3 scripts/stand-in-ai.py 33973` running. It plays an AI provider and never leaves your Mac |
 | `VEIN_TEST_SSH` | `host:port:user:keyfile` of an SSH server that allows forwarding |
 | `VEIN_TEST_MYSQL_FAR`, `VEIN_TEST_PG_FAR` | Databases that only that SSH server can reach |
 | `VEIN_SSH_CONFIG` | An SSH config to use instead of your own, which should set `UserKnownHostsFile` |
@@ -112,6 +113,7 @@ Every click, key press and database reply becomes a message. `update` changes th
 | `export` | CSV, JSON, SQL and Markdown |
 | `import`, `load` | Reading CSV files and SQL scripts, and running them |
 | `mcp`, `mcp_server` | MCP messages, and the server behind `vein mcp` |
+| `ask` | The assistant: the provider's API, and the conversation |
 | `propose` | Changes AI clients propose, and the log of what they ran |
 
 [`native/right_click_mac.m`](native/right_click_mac.m) passes right clicks on to the app, which Blood's window doesn't do yet.

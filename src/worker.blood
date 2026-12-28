@@ -26,6 +26,10 @@ pub enum Req {
     Disconnect
     Test { profile: Profile, password: str }
     Cancel { profile: Profile, password: str, key: CancelKey }
+    /// These three are for `ask_worker`.
+    Ask(AskJob)
+    Models { gen: u64, base: str, key: str }
+    StopAsk
 }
 
 pub enum Body {
@@ -50,6 +54,11 @@ pub enum Body {
     Settled { tab: u64, kept: bool, error: str }
     Tested { error: str }
     CancelFailed { error: str }
+    /// The assistant reads on this connection, for stopping it.
+    AskOn { key: CancelKey }
+    AskStep { line: str }
+    Answered(AskTurn)
+    Modelled { ids: Vec<str>, error: str }
 }
 
 /// `gen` is the one from the `Connect` this connection began with.

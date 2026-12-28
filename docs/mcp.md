@@ -6,7 +6,7 @@ Vein is an [MCP](https://modelcontextprotocol.io) server. Claude and other AI cl
 
 1. [Install Vein](../README.md#install) in `/Applications`. If you keep it elsewhere, change the path in the steps below. It must be a full path.
 2. Open Vein and save at least one connection, with its password.
-3. Choose what clients may do with each connection, under **AI clients** in Edit connection: **No access**, **Read**, or **Propose**, which includes reading. Connections start at **Read**.
+3. Choose what clients may do with each connection, under **AI access** in Edit connection: **No access**, **Read**, or **Propose**, which includes reading. Connections start at **Read**.
 
 ## Add it to a client
 
@@ -96,7 +96,7 @@ The same button shows the latest queries that clients ran. Vein keeps them in `a
 - **It sees the connections you let it see.** One set to **No access** isn't listed and can't be used. What a query returns goes to the AI client.
 - **It can propose only where you allow it**, and never on a connection marked **Read-only**. At most 20 proposals can wait for each connection.
 - **It never gets your passwords** or database user names from `list_connections`. Passwords stay in the macOS Keychain.
-- **It leaves Vein's settings alone.** Its queries appear in the AI clients list, not in Vein's history.
+- **It leaves Vein's settings alone.** Its queries appear under **AI proposals and activity**, not in Vein's history.
 
 ## Limits
 

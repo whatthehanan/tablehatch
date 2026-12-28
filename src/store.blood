@@ -28,6 +28,9 @@ pub struct Saved {
     pub history: Vec<HistoryItem> = []
     pub queries: Vec<SavedQuery> = []
     pub light: bool = false
+    /// Where the assistant's model is, and which one. The key is in the Keychain.
+    pub ai_base: str = ""
+    pub ai_model: str = ""
 }
 
 /// A query tab as it is kept between launches. Its results are not.

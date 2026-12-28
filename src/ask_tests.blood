@@ -1,0 +1,169 @@
+/// The assistant: where the key may go, what the model may do, and answers that make no sense.
+namespace vein
+
+priv fn job(ai: AiAccess) -> AskJob {
+    AskJob { gen: 1, profile: Profile { id: "a", name: "Shop", engine: .Sqlite, ai }, password: "", schema: "", base: AI_HOMES[0].clone(), key: "k", model: "m", question: "How many?", before: [] }
+}
+
+priv fn tool_call(name: str, args: str) -> str { "{\"choices\":[{\"finish_reason\":\"tool_calls\",\"message\":{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"$name\",\"arguments\":${json_str(args)}}}]}}]}" }
+priv fn says(text: str) -> str { "{\"choices\":[{\"finish_reason\":\"stop\",\"message\":{\"role\":\"assistant\",\"content\":${json_str(text)}}}]}" }
+
+/// Plays a model that answers with `script`, one after the other. Returns the turn, what was run, and what was sent.
+priv fn play(j: AskJob, script: Vec<str>) -> (AskTurn, Vec<str>, Vec<str>) {
+    let ran: Vec<str> = []
+    let sent: Vec<str> = []
+    let turn = converse(j, |body| {
+        sent.push(body.clone())
+        Posted { status: 200, text: if sent.len() <= script.len() { script[sent.len() - 1].clone() } else { script[script.len() - 1].clone() } }
+    }, |tool, a| { ran.push("$tool ${a.connection} ${a.table}${a.sql}"); Posted { text: if tool == "propose_change" { "0123456789abcdef" } else { "{\"n\":3}" } } }, |_line| {})
+    (turn, ran, sent)
+}
+
+test "ask: the key only goes to an encrypted address or this Mac" {
+    for ok in ["https://api.openai.com/v1", "https://opencode.ai/inference/openai/v1/", "http://localhost:11434/v1", "http://127.0.0.1:8080"] { assert ai_base_problem(ok) == "" }
+    for bad in ["", "api.openai.com", "http://api.openai.com/v1", "http://localhost.evil.com/v1", "http://127.0.0.1@evil.com", "https://a b", "https://x\"\nurl = \"y", "file:///etc/passwd", "https://"] { assert ai_base_problem(bad) != "" }
+    assert ai_key_id(AI_HOMES[0]) != ai_key_id(AI_HOMES[1])
+    assert ai_key_problem("sk-abc_1") == "" && ai_key_problem("a\nurl = b") != ""
+}
+
+test "ask: nothing in a question can add a line to curl's settings" {
+    let c = curl_config("https://x.test/v1/chat/completions", "k1", "{\"a\":\"\\\"\\n\nurl = \\\"evil\\\"\"}")
+    let urls = 0u64
+    for l in c.lines() { if l.starts_with("url") { urls += 1 } }
+    assert urls == 1 && c.contains("proto = \"=https\"") && c.contains("Authorization: Bearer k1")
+}
+
+test "ask: reads curl's answer and the provider's errors" {
+    let r = curl_answer("{\"a\":1}\n200")
+    assert r.status == 200 && r.text == "{\"a\":1}" && ai_trouble(r) == ""
+    assert curl_answer("curl: (6) Could not resolve host\n000").error.contains("resolve host")
+    assert ai_trouble(Posted { status: 401, text: "{\"error\":{\"message\":\"Bad key\"}}" }).contains("Bad key")
+    assert ai_trouble(Posted { status: 502, text: "<html>" }).contains("502")
+    assert model_ids("{\"data\":[{\"id\":\"b\"},{\"id\":\"a\"},{}]}") == ["a", "b"]
+}
+
+test "ask: the model looks, then answers" {
+    let (t, ran, sent) = play(job(.Read), [tool_call("describe_table", "{\"table\":\"items\",\"connection\":\"other\"}"), tool_call("run_query", "{\"sql\":\"select 1\",\"max_rows\":900}"), tool_call("show_query", "{\"sql\":\"select 2;\"}"), says("Three.")])
+    assert t.error == "" && t.answer == "Three." && t.sql == "select 2" && t.steps.len() == 3
+    // It can't pick another connection.
+    assert ran == ["describe_table a items", "run_query a select 1"]
+    assert sent.len() == 4 && sent[1].contains("\"tool_call_id\":\"c1\"") && !sent[0].contains("propose_change\"")
+    for body in sent { assert std.json.Doc.parse(body)?.root().is_object() }
+}
+
+test "ask: a change is only ever proposed, and only where that is allowed" {
+    let change = tool_call("propose_change", "{\"sql\":\"delete from items where id = 1\",\"reason\":\"Old\"}")
+    let (no, ran, _s) = play(job(.Read), [change.clone(), says("I can't.")])
+    assert ran.len() == 0 && no.proposal == ""
+    let (yes, ran2, sent) = play(job(.Propose), [change.clone(), change.clone(), says("Done.")])
+    assert yes.proposal == "0123456789abcdef" && ran2.len() == 1 && sent[2].contains("already proposed")
+    // Not as a query to open, either.
+    let (q, _r, _t) = play(job(.Propose), [tool_call("show_query", "{\"sql\":\"drop table items\"}"), says("No.")])
+    assert q.sql == ""
+}
+
+test "ask: answers that make no sense end the question" {
+    for bad in ["", "<html>", "{}", "{\"choices\":[]}", "{\"choices\":[{}]}", says("")] {
+        let (t, _r, _s) = play(job(.Read), [bad.clone()])
+        assert t.error != "" && t.answer == ""
+    }
+    // Broken arguments go back to the model.
+    let (t, ran, sent) = play(job(.Read), [tool_call("run_query", "{oops"), tool_call("launch", "{}"), says("Sorry.")])
+    assert t.answer == "Sorry." && ran.len() == 0 && sent[1].contains("valid JSON") && sent[2].contains("no tool called")
+    let (long, _a, all) = play(job(.Read), [tool_call("list_tables", "{}")])
+    assert long.error.contains("more specific") && all.len() <= 20
+}
+
+test "ask: the connection's setting decides, and late answers are dropped" {
+    let s = opened()
+    s.saved.profiles = [s.conns[0].profile.clone()]
+    s.saved.ai_base = AI_HOMES[0].clone()
+    s.saved.ai_model = "m"
+    let fx: Vec<Fx> = []
+    update(mut s, .Ask, mut fx)
+    update(mut s, .AskText("Hi"), mut fx)
+    s.saved.profiles[0].ai = .Off
+    update(mut s, .AskGo, mut fx)
+    assert s.asker.busy == 0 && fx.len() == 0 && ask_problem(s).contains("no access")
+    s.saved.profiles[0].ai = .Propose
+    update(mut s, .AskGo, mut fx)
+    let sent = false
+    for f in fx { if f is .AskAi(j) { sent = j.profile.ai is .Propose && j.key.is_empty() } }
+    assert sent && s.asker.busy > 0
+    on_reply(mut s, Reply { slot: ASK_SLOT, gen: s.asker.busy + 1, body: .Answered(AskTurn { answer: "late" }) }, mut fx)
+    assert s.asker.turns.len() == 0 && s.asker.busy > 0
+    on_reply(mut s, Reply { slot: ASK_SLOT, gen: s.asker.busy, body: .Answered(AskTurn { question: "Hi", answer: "Hello" }) }, mut fx)
+    assert s.asker.turns.len() == 1 && s.asker.busy == 0
+}
+
+test "ask: a typed key goes to the Keychain and nowhere else" {
+    let s = opened()
+    let fx: Vec<Fx> = []
+    for m in [Msg.AskSetup, .AskHome(1), .AskSecret(" secret-1 "), .AskModel("m"), .AskSave] { update(mut s, m.clone(), mut fx) }
+    let kept = false
+    for f in fx { if f is .KeepPassword { id, password } { kept = id == "ai:opencode.ai" && password == "secret-1" } }
+    assert kept && s.asker.secret == "" && !std.json.encode(s.saved).contains("secret-1") && s.saved.ai_base == AI_HOMES[1]
+    // Another provider starts without the key that was typed for the last one.
+    for m in [Msg.AskSetup, .AskSecret("secret-2"), .AskHome(0)] { update(mut s, m.clone(), mut fx) }
+    assert s.asker.secret == ""
+}
+
+test "ask: a key press opens it, and return sends the question" {
+    let s = opened()
+    s.saved.ai_base = AI_HOMES[0].clone()
+    s.saved.ai_model = "m"
+    let w = ui.Scene.open_in<Msg>(1, 8192, 1240.0, 780.0)
+    let sh = ui.Window.headless(.Dark)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w.input_with(mut s, .Key { key: .Char { ch: 'j' }, mods: ui.Mods { cmd: true } }, draw, hear)
+    assert s.overlay is .Ask && !s.asker.setup
+    s.asker.text = "Hi"
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w.input_with(mut s, .Key { key: .Enter, mods: ui.Mods {} }, draw, hear)
+    assert s.asker.busy > 0 && s.asker.question == "Hi"
+}
+
+/// Asks the worker one thing and waits. With `cut`, stops it as soon as it is under way.
+priv fn ask_live(j: AskJob, cut: bool) -> AskTurn needs { DbSys, std.sys.Env, std.tasks.Tasks } {
+    let replies = std.sync.Channel.unbounded<Reply>()
+    let sink = replies.sink()
+    let inbox = std.sync.Channel.unbounded<Req>()
+    let turn = scope {
+        let t = fork { ask_worker(inbox, sink) }
+        let _ = inbox.try_send(.Ask(AskJob { gen: j.gen, profile: j.profile.clone(), password: j.password.clone(), schema: "", base: j.base.clone(), key: j.key.clone(), model: "m", question: j.question.clone(), before: [] }))
+        let got = AskTurn {}
+        loop {
+            let r = replies.recv() catch { _ => break }
+            if cut && r.body is .AskOn { .. } { let _ = inbox.try_send(.StopAsk) }
+            if r.body is .Answered(x) { got = x.clone(); break }
+        }
+        std.sync.Channel.close(inbox)
+        std.tasks.Task.join_ok(move t)
+        got
+    }
+    std.sync.Sink.release(move sink)
+    std.sync.Channel.release(move replies)
+    std.sync.Channel.release(move inbox)
+    turn
+}
+
+/// VEIN_TEST_AI is the address of a stand-in provider that knows these questions.
+test "ask: through curl, to a stand-in provider" {
+    provide { DbSys, std.sys.Env.Snapshot, std.tasks.Tasks = std.tasks.PoolTasks } {
+        if std.sys.Env.var("VEIN_TEST_AI") is .Some(base) {
+            let dir = std.r#test.TempDir.with_prefix("vein-ask")?
+            let p = Profile { id: "a", name: "Shop", engine: .Sqlite, path: std.path.join(dir.path(), "t.db") }
+            let made = try { make_items(p)?; "" } catch { e => e.message.clone() }
+            let j = AskJob { base, key: "test-key-1", profile: p, question: "none of the items moved html", ..job(.Read) }
+            let broken = ask_live(j, false)
+            let wrong = ask_live(AskJob { key: "other", ..j.clone() }, false)
+            let from = std.sys.Clock.now()
+            let slow = ask_live(AskJob { question: "slow", ..j.clone() }, true)
+            let took = std.sys.Clock.now() - from
+            dir.close()?
+            assert made == "" && broken.error.contains("502") && wrong.error.contains("didn't accept the key")
+            assert slow.error == "Stopped." && took < 5_000_000_000
+        }
+    }
+}
