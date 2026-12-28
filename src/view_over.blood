@@ -133,7 +133,7 @@ priv fn menu(s: State, m: Menu, w: f32, h: f32, p: Pal, mut v: ui.View<Msg>) {
     let wide: f32 = 236.0
     let splits = 0u64
     for e in list { if e.split { splits += 1 } }
-    let tall = clamp(list.len().to_f32() * 28.0 + splits.to_f32() * 9.0 + 12.0, 40.0, clamp(h - 60.0, 80.0, 420.0))
+    let tall = clamp(list.len().to_f32() * 28.0 + splits.to_f32() * 9.0 + 12.0, 40.0, clamp(h - 60.0, 80.0, 480.0))
     let layer = v.style(ui.Style { overlay: true, blocks_input: true })
     let card = v.style(floating(p, 13.0, false))
     v.stack("menu", ui.Box { h: .Fill, style: layer }) { mut v =>
