@@ -88,22 +88,70 @@ priv fn copy_case(a: Profile, b: Profile, pw: str) -> str needs { DbSys } {
     } catch { e => e.message.clone() }
 }
 
+/// Two rows that refer to each other, through keys that aren't deferrable.
+priv fn circle_case(a: Profile, b: Profile, pw: str) needs { DbSys } fails { DbError } {
+    let e = a.engine
+    let id = if e is .Postgres { "int generated always as identity primary key" } else { "int primary key" }
+    let make: Vec<str> = ["create table l (id $id, r int, email varchar(40))", "create table r (id int primary key, l int, me int, foreign key (l) references l (id), foreign key (me) references r (id))", "alter table l add foreign key (r) references r (id)"]
+    build(a, pw, make)?
+    build(b, pw, make)?
+    let over = if e is .Postgres { " overriding system value" } else { "" }
+    build(a, pw, ["insert into l (id, r)$over values (1, null)", "insert into r values (1, 1, 1)", "update l set r = 1"])?
+    let j = CopyJob { from: a.clone(), from_password: pw.clone(), to: b.clone(), to_password: pw.clone(), schema: if e is .Mysql { a.database.clone() } else { "public" }, table: "l", picks: ["id = 1"] }
+    let p = plan_copy(j)
+    expect(p.error == "" && p.circle && p.rows.len() == 2, "planning a circle ${p.error}")?
+    let bad = run_copy(j, p)
+    expect(bad == "", "a circle: $bad")?
+    expect(look(b, pw, "select l.r, r.l, r.me from l, r")? == "1,1,1", "the circle's rows")?
+    // The highest id given was 1, which a sequence nobody used also says it is at.
+    if e is .Postgres { build(b, pw, ["insert into l (email) values ('next')"])? }
+}
+
+/// From a click on a row to the copy, with the job the window makes.
+priv fn copies(p: Profile, pw: str, to: Profile, replies: std.sync.Channel<Reply>, boxes: Vec<std.sync.Channel<Req>>) -> str needs { DbSys } {
+    let s = State {}
+    s.saved.profiles = [p.clone(), to.clone()]
+    go(mut s, .OpenProfile(p.id.clone()), boxes, replies, pw)
+    if s.conns.len() == 0 || !(s.conns[0].phase is .Ready) { return "not connected" }
+    let open = object_msg(s, 0, "customers")
+    go(mut s, move open, boxes, replies, pw)
+    go(mut s, cell_msg(0, 5.0), boxes, replies, pw)
+    go(mut s, .CopyOut, boxes, replies, pw)
+    let from = s.copier.job.clone()
+    let shown = s.overlay is .CopyOut
+    go(mut s, .CloseConn, boxes, replies, pw)
+    go(mut s, .Yes, boxes, replies, pw)
+    if !shown || from.table != "customers" || from.picks.len() != 1 || from.from_password != pw { return "the job: ${from.schema}.${from.table} ${std.text.join(from.picks, "|")}" }
+    let j = CopyJob { to: to.clone(), to_password: pw.clone(), ..from }
+    let plan = plan_copy(j)
+    if !plan.error.is_empty() || plan.count(.None, .New) == 0 { return "planning from the window: ${plan.error}" }
+    run_copy(j, plan)
+}
+
 /// Runs `copy_case` with two databases on a server, and removes them.
-priv fn on_server(p: Profile, pw: str) -> str needs { DbSys } {
+priv fn on_server(p: Profile, pw: str) -> str needs { DbSys, std.tasks.Tasks } {
     let a = Profile { id: "a", name: "Staging", database: "vein_copy_a", ..p.clone() }
     let b = Profile { id: "b", name: "Local", database: "vein_copy_b", ..p.clone() }
     let drop: Vec<str> = ["drop database if exists vein_copy_a", "drop database if exists vein_copy_b"]
     let said = try {
         build(p, pw, drop)?
         build(p, pw, ["create database vein_copy_a", "create database vein_copy_b"])?
-        copy_case(a, b, pw)
+        let first = copy_case(a, b, pw)
+        expect(first == "", first)?
+        build(p, pw, drop)?
+        build(p, pw, ["create database vein_copy_a", "create database vein_copy_b"])?
+        circle_case(a, b, pw)?
+        build(a, pw, copy_shop(p.engine))?
+        build(a, pw, copy_goods(p.engine))?
+        build(b, pw, copy_shop(p.engine))?
+        rig(.Copies(b.clone()), a, pw)
     } catch { e => e.message.clone() }
     let _ = try build(p, pw, drop)
     said
 }
 
 test "copy: a row takes what it depends on along" {
-    provide { McpTestSys } {
+    provide { FlowSys, std.tasks.Tasks = std.tasks.PoolTasks } {
         let dir = std.r#test.TempDir.with_prefix("vein-copy")?
         let at = dir.path().clone()
         let lite = copy_case(Profile { id: "a", name: "Staging", path: std.path.join(at, "a.db") }, Profile { id: "b", name: "Local", path: std.path.join(at, "b.db") }, "")

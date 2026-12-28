@@ -392,8 +392,21 @@ priv fn copy_into(mut s: Session, p: CopyPlan, salt: str) needs { DbSys } fails 
         }
         .Postgres => { let _ = must(mut s, "BEGIN")?; let _ = must(mut s, "SET CONSTRAINTS ALL DEFERRED")? }
     }
+    // Unless a key was made deferrable, PostgreSQL checks it when the statement ends, so rows that
+    // refer to each other have to arrive in one.
+    let whole = e is .Postgres && p.circle
+    if whole {
+        let parts: Vec<str> = []
+        let counts: Vec<str> = []
+        for r in p.rows { if r.already is .New {
+            counts.push("(select count(*) from r${parts.len()})")
+            parts.push("r${parts.len()} AS (${copy_insert(p.tables[r.table], r, salt, e)} RETURNING 1)")
+        } }
+        let got = must(mut s, "WITH ${std.text.join(parts, ", ")} SELECT ${std.text.join(counts, " + ")}")?.cell(0, 0)
+        if got != "${parts.len()}" { fail DbError { message: "Not every row was taken. A trigger may have stopped one." } }
+    }
     for r in p.rows {
-        if !(r.already is .New) { continue }
+        if whole || !(r.already is .New) { continue }
         let t = p.tables[r.table]
         let done = s.run(copy_insert(t, r, salt, e), 1)
         if done.is_err() { fail DbError { message: "${t.name}: ${done.error}" } }
@@ -408,7 +421,7 @@ priv fn copy_into(mut s: Session, p: CopyPlan, salt: str) needs { DbSys } fails 
             if c.absent || !(kind_of(c.ty) is .Number) { continue }
             let seq = must(mut s, "select pg_get_serial_sequence(${quote_text(name, e)}, ${quote_text(c.name, e)})")?.cell(0, 0)
             if seq.is_empty() { continue }
-            let _ = must(mut s, "select setval(${quote_text(seq, e)}, m) from (select max(${quote_ident(c.name, e)}) m from $name) x where m > (select last_value from $seq)")?
+            let _ = must(mut s, "select setval(${quote_text(seq, e)}, m) from (select max(${quote_ident(c.name, e)}) m from $name) x where m >= (select last_value from $seq)")?
         }
     } }
     let _ = must(mut s, "COMMIT")?
