@@ -344,6 +344,7 @@ priv fn trial_view(s: State, c: u64, t: u64, k: Trial, w: f32, h: f32, p: Pal, m
     let tab = s.conns[c].tabs[t]
     let does = if k.deletes { "deleted" } else { "changed" }
     let what = if k.affected == 0 { "No rows match" }
+        else if k.listed && k.differ < tab.grids[0].rows() && tab.grids[0].set.truncated { "${grouped(k.differ)} of the first ${grouped(REHEARSE_ROWS)} matching rows $does" }
         else if k.listed && k.differ < tab.grids[0].rows() { "${grouped(k.differ)} of ${grouped(k.affected)} matching rows $does" }
         else if k.affected == 1 { "1 row $does" } else { "${grouped(k.affected)} rows $does" }
     let bar = fill(mut v, p.amber.with_alpha(if p.dark { 0.1 } else { 0.2 }))

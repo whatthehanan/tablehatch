@@ -84,6 +84,7 @@ priv fn rehearses(p: Profile, pw: str, replies: std.sync.Channel<Reply>, boxes: 
         go(mut s, object_msg(s, 0, "vein_bare"), boxes, replies, pw)
         if s.conns[0].tabs[s.conns[0].active].running || s.conns[0].tabs[s.conns[0].active].ran { return "a table loaded next to a rehearsal" }
     } else if value_of(mut s, sum, boxes, replies, pw) != "6" { return "others see the change" }
+    else if !value_of(mut s, "insert into vein_bare values (3)", boxes, replies, pw).is_empty() || value_of(mut s, "select count(*) from vein_bare", boxes, replies, pw) != "2" { return "another tab wrote next to a rehearsal" }
     // One at a time, and running it in its own tab waits as well.
     let _ = try_out(mut s, "delete from vein_bare", boxes, replies, pw)
     if s.conns[0].tabs[s.conns[0].active].trial is .Some(_) { return "two at once" }
@@ -167,9 +168,24 @@ priv fn rehearses(p: Profile, pw: str, replies: std.sync.Channel<Reply>, boxes: 
             }
         }
         rest(mut s, 0, boxes, replies, pw)
-        if !close && (s.conns[0].tabs[t].running || !s.conns[0].tabs[t].grids[0].set.is_err()) { return "stopped, but looks fine" }
+        if !close {
+            let why = std.text.ascii_lower_str(s.conns[0].tabs[t].grids[0].set.error)
+            if s.conns[0].tabs[t].running || !(why.contains("interrupted") || why.contains("canceling")) || why.contains("rollback") || why.contains("no transaction") { return "stopped: $why" }
+        }
     }
     if value_of(mut s, "select v from vein_try where id = 1", boxes, replies, pw) != "11" { return "stopping left a change" }
+
+    // More rows than are listed. One of the listed ones already has the new value.
+    go(mut s, .OpenText("drop table if exists vein_many; create table vein_many (id int primary key, v int); insert into vein_many values ${std.text.join(["($i, ${if i == 5 { "1" } else { "0" }})" for i in 0..1200u64], ",")}"), boxes, replies, pw)
+    go(mut s, .Run(true), boxes, replies, pw)
+    if s.overlay is .Confirm(_) { go(mut s, .Yes, boxes, replies, pw) }
+    let bad = try_out(mut s, "update vein_many set v = 1", boxes, replies, pw)
+    let t = s.conns[0].active
+    let .Some(k) = s.conns[0].tabs[t].trial.clone() else { return "many: $bad" }
+    let g = s.conns[0].tabs[t].grids[0].clone()
+    if !k.listed || k.affected != 1200 || g.rows() != 1000 || !g.set.truncated || k.differ != 999 { return "many: ${k.affected} ${g.rows()} ${k.differ} ${k.note}" }
+    go(mut s, .Commit, boxes, replies, pw)
+    if value_of(mut s, "select sum(v) from vein_many", boxes, replies, pw) != "1200" { return "many: commit" }
 
     // Disconnecting rolls back too.
     let bad = try_out(mut s, "delete from vein_try", boxes, replies, pw)

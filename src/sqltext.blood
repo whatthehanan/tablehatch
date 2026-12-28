@@ -193,6 +193,12 @@ pub fn danger(sql: str, engine: Engine) -> str {
     ""
 }
 
+/// True for statements that plainly write, and so can end up waiting for someone's locks.
+pub fn writes_rows(sql: str, engine: Engine) -> bool {
+    let w = first_word(sql, engine)
+    changes_schema(sql, engine) && w != "use" || w == "insert" || w == "replace" || w == "merge" || w == "truncate" || w == "load" || can_rehearse(sql, engine)
+}
+
 /// True for statements that change the list of tables or their columns.
 pub fn changes_schema(sql: str, engine: Engine) -> bool {
     let w = first_word(sql, engine)

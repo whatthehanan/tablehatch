@@ -921,7 +921,10 @@ priv fn add_filter(mut s: State, c: u64, t: u64) {
 /// Sends statements for a tab. Replies to anything it sent before are ignored from here on.
 priv fn start(mut s: State, c: u64, t: u64, move stmts: Vec<str>, purpose: Purpose, mut fx: Vec<Fx>) {
     if !(s.conns[c].phase is .Ready) { s.toast("Not connected. Press ⌘R to reconnect.", .Bad); return }
-    if s.conns[c].profile.engine is .Sqlite && !free(mut s, c) { return }
+    // On a server, reading goes on. Another change could wait for the locks without end.
+    let writes = false
+    for q in stmts { if writes_rows(q, s.conns[c].profile.engine) { writes = true } }
+    if (writes || s.conns[c].profile.engine is .Sqlite) && !free(mut s, c) { return }
     let seq = purpose.tag(s.id())
     s.conns[c].tabs[t].seq = seq
     s.conns[c].tabs[t].running = true

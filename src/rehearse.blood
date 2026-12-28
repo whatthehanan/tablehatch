@@ -352,7 +352,8 @@ pub fn rehearse_end(mut s: Session, keep: bool) -> str needs { DbSys } {
         // A connection that is gone has rolled back by itself.
         if s.dead() { return "" }
         let r = s.run("ROLLBACK", 1)
-        if r.is_err() && !s.dead() { return r.error.clone() }
+        // SQLite undoes a statement that is stopped by itself, and then has nothing left to roll back.
+        if r.is_err() && !s.dead() && !r.error.contains("no transaction is active") { return r.error.clone() }
         if s.engine is .Mysql && !s.dead() {
             let w = s.run("SHOW WARNINGS", 100)
             for i in 0..w.rows.len() { if w.cell(i, 1) == "1196" { return "Part of the change couldn't be undone, because a table it reached doesn't support transactions." } }

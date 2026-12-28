@@ -107,7 +107,7 @@ Before you do, know that the client can read **every** connection saved in Vein,
 - Only tables with a primary key can be edited.
 - The Structure view doesn't change primary keys, foreign keys or checks, and doesn't make new tables. Write SQL for those.
 - A query shows its first 5,000 rows.
-- A rehearsal really runs the statement, so its rows stay locked for others until you answer. Vein rolls it back after 10 minutes. On SQLite, nothing else runs on that connection meanwhile.
+- A rehearsal really runs the statement, so its rows stay locked for others until you answer. Vein rolls it back after 10 minutes. Meanwhile you can read but not change anything else on that connection, and on SQLite not read either.
 - A rehearsal lists up to 1,000 rows of one table. For joins, `LIMIT`, a changed primary key, or an `UPDATE` of a table without one, it only counts them. MySQL tables without transactions, such as MyISAM, can't be rehearsed.
 - Files to import have to be UTF-8 text of at most 1 GB. Make a `mysqldump` of binary data with `--hex-blob`.
 - MySQL can't undo everything a dump does, so one that fails halfway leaves its first part behind. Vein says so before you run it.
