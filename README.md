@@ -82,7 +82,7 @@ Then press ⇧⌘O to open a project folder and let Vein find its databases, ⌘
 - It reads `.env` files, Docker Compose, Rails' `database.yml` and WordPress' `wp-config.php`, and finds SQLite files. It reads them as text and runs nothing.
 - A Compose service is reached through the port it opens on your Mac.
 - You check each connection before it is saved, and its password only goes to your Keychain if you say so.
-- Settings that say production start out read-only.
+- Settings that say production start out read-only, with no access for AI.
 
 It looks three folders deep, and skips examples, tests and folders such as `node_modules`.
 

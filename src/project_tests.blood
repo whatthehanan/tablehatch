@@ -108,3 +108,76 @@ test "project: a found password is only stored when the person says so" {
         assert again && s.conns.len() == 1 && s.saved.profiles.len() == 1
     }
 }
+
+priv const LARAVEL: str = "APP_NAME=Laravel\nAPP_KEY=base64:abc=\nAPP_URL=http://localhost\n\nDB_CONNECTION=mysql\nDB_HOST=127.0.0.1\nDB_PORT=3306\nDB_DATABASE=laravel\nDB_USERNAME=root\nDB_PASSWORD=\n\nREDIS_HOST=127.0.0.1\nMAIL_PORT=2525\nVITE_APP_NAME=\"$${APP_NAME}\"\n"
+priv const RAILS: str = "# SQLite. Versions 3.8.0 and up are supported.\ndefault: &default\n  adapter: sqlite3\n  pool: <%= ENV.fetch(\"RAILS_MAX_THREADS\") { 5 } %>\n  timeout: 5000\n\ndevelopment:\n  <<: *default\n  database: storage/development.sqlite3\n\n# Warning: \"test\" is erased.\ntest:\n  <<: *default\n  database: storage/test.sqlite3\n\nproduction:\n  primary:\n    <<: *default\n    database: storage/production.sqlite3\n  cache:\n    <<: *default\n    database: storage/production_cache.sqlite3\n    migrations_paths: db/cache_migrate\n"
+priv const COMPOSE: str = "services:\n  \"db\":\n    image: \"postgres:17\"\n    env_file:\n      - .env\n    environment:\n      \"\": x\n      POSTGRES_DB: $${N:-é}\n    ports: [\"5433:5432\", '1']\n  my:\n    image: mysql\n    env_file: a\n    ports:\n    - target: 3306\n      published: \"3307\"\n"
+
+test "project: reads the files Laravel and Rails start with" {
+    let l = from_vars(read_env(LARAVEL), ".env", "/p")
+    assert l.len() == 1 && shown(.Some(l[0].clone())) == "MySQL root@127.0.0.1:3306/laravel "
+    let r = read_rails(RAILS, [], "/app")
+    assert std.text.join([ f.profile.path.clone() for f in r ], " ") == "/app/storage/development.sqlite3 /app/storage/production.sqlite3 /app/storage/production_cache.sqlite3"
+}
+
+test "project: broken files don't stop it" {
+    let php = "<?php define('DB_NAME', 'é\\''); define( \"DB_HOST\", 'h:1' ); $$x"
+    let odd = "\n:\n- - -\n-\n\"\": x\n  ключ: <%= ENV['é'] %>\n\té: [ , ]\n<<: *no\na: &\n  - &b\nservices:\n  \"\":\n    image: postgres\n    ports: [\":5432\", \":\"]\n    environment: [\"=\", \"\"]\ndev:\n  password: pässwörd<%=\n  adapter: mysql\n  database: <%= x %>\n"
+    let url = "mysql+x://ü:%zz%@[h]:1,b/é?ssl=&=&%4"
+    let ran = 0u64
+    for text in [LARAVEL, RAILS, COMPOSE, php, odd, url, "=\n'='\nA='\\\nB=\"\\\n$$\nC=$$\nD=$${\nE=$${}\nF=%"] {
+        for i in 0..text.len() + 1 {
+            if i < text.len() && next_char(text, prev_char(text, i + 1)) != i + 1 && i > 0 && prev_char(text, i + 1) != i { continue }
+            let t = slice_text(text, 0, i)
+            let vars = read_env(t)
+            let _ = from_vars(vars, "f", "/p")
+            let _ = read_compose(t, vars)
+            let _ = read_rails(t, vars, "/p")
+            let _ = read_wordpress(t)
+            let _ = read_db_url(t, "/p")
+            ran += 1
+        }
+    }
+    assert ran > 1000
+    assert shown(read_db_url("postgres://u:pa$$word@h/db", "/p")) == "PostgreSQL u@h:5432/db pa$$word" && pairs("A=pa$$word") == "A=pa$$word"
+    for bad in ["mysql://u:p@tcp(host:3306)/db", "mysql://u:p@h:x/db", "postgres://$${H}/db"] { assert shown(read_db_url(bad, "/p")) == "none" }
+}
+
+priv fn says_live(from: str) -> bool { careful(ProjectDb { profile: Profile {}, from: from.clone() }).profile.read_only }
+
+test "project: only settings that say so are production" {
+    assert says_live(".env.production, DATABASE_URL") && says_live("config/database.yml, production cache") && says_live(".env, PROD_DB_URL") && says_live("deploy/compose.prod.yml, db")
+    assert !says_live(".env, PRODUCT_DB_URL") && !says_live("delivery/.env, DATABASE_URL")
+    assert careful(ProjectDb { profile: Profile {}, from: "live" }).profile.ai is .Off
+}
+
+test "project: connects with what it found" {
+    provide { McpTestSys } {
+        let dir = std.r#test.TempDir.with_prefix("vein-connect")?
+        let at = dir.path().clone()
+        let want = 0u64
+        let got = 0u64
+        let bad = try {
+            if pg_profile() is .Some((p, pw)) {
+                want += 1
+                put(at, "db.env", "POSTGRES_PASSWORD=$pw\nPOSTGRES_DB=${p.database}\nPOSTGRES_USER=${p.user}")?
+                put(at, "compose.yml", "services:\n  db:\n    image: postgres:17\n    env_file: db.env\n    ports: [\"${p.port}:5432\"]")?
+            }
+            if mysql_profile() is .Some((p, pw)) {
+                want += 1
+                put(at, ".env", "DB_CONNECTION=mysql\nDB_HOST=${p.host}\nDB_PORT=${p.port}\nDB_DATABASE=${p.database}\nDB_USERNAME=${p.user}\nDB_PASSWORD=$pw")?
+            }
+            ""
+        } catch { _ => "files" }
+        for f in scan_project(at).found {
+            let r = try {
+                let s = session_open(f.profile, f.password, false)?
+                defer session_close(move s)
+                s.run("select 1", 1).rows.len()
+            } catch { _ => 0u64 }
+            got += r
+        }
+        dir.close()?
+        assert bad == "" && got == want
+    }
+}

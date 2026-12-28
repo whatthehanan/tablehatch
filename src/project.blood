@@ -41,7 +41,8 @@ pub fn lookup(vars: Vec<Pair>, key: str) -> Option<str> {
     .None
 }
 
-/// Fills in `$NAME`, `${NAME}` and `${NAME:-default}`, as a shell and Docker Compose do.
+/// Fills in `$NAME`, `${NAME}` and `${NAME:-default}`, as a shell and Docker Compose do. A bare
+/// `$NAME` nobody set stays, since it is more likely part of a password.
 pub fn fill_vars(text: str, vars: Vec<Pair>) -> str {
     let out = ""
     let i = 0u64
@@ -66,7 +67,7 @@ pub fn fill_vars(text: str, vars: Vec<Pair>) -> str {
         }
         let to = i + 1
         while to < text.len() && word_byte(text.byte(to)) { to += 1 }
-        if to == i + 1 { out.push("$$") } else { out.push(lookup(vars, slice_text(text, i + 1, to)) ?? "") }
+        if to == i + 1 { out.push("$$") } else { out.push(lookup(vars, slice_text(text, i + 1, to)) ?? slice_text(text, i, to)) }
         i = to
     }
     out
@@ -297,9 +298,13 @@ pub fn read_db_url(url: str, dir: str) -> Option<ProjectDb> {
             _ => {}
         }
     }
-    if p.host.is_empty() || p.host.contains("$$") || p.host.starts_with("/") || p.host.contains("%") { return .None }
+    if !host_like(p.host) || !(p.port.is_empty() || digits(p.port)) { return .None }
     .Some(ProjectDb { profile: p, password })
 }
+
+priv fn digits(s: str) -> bool { for i in 0..s.len() { if s.byte(i) < '0' || s.byte(i) > '9' { return false } }; !s.is_empty() }
+
+priv fn host_like(s: str) -> bool { for i in 0..s.len() { if !(word_byte(s.byte(i)) || s.byte(i) == '.' || s.byte(i) == '-') { return false } }; !s.is_empty() }
 
 priv fn tls_word(v: str) -> bool { let w = std.text.ascii_lower_str(v); w == "require" || w == "required" || w.starts_with("verify") || w == "true" }
 
@@ -351,7 +356,7 @@ priv fn first_var(vars: Vec<Pair>, pre: str, names: Vec<str>) -> str {
 }
 
 /// A database container, and how this Mac reaches it.
-pub struct Service { pub name: str, pub engine: Engine, pub port: str, pub vars: Vec<Pair> }
+pub struct Service { pub name: str, pub engine: Engine, pub port: str, pub vars: Vec<Pair>, pub files: Vec<str> }
 
 /// The database services of a Compose file. `port` is the one on this Mac, or "" when none is open.
 pub fn read_compose(text: str, vars: Vec<Pair>) -> Vec<Service> {
@@ -371,13 +376,17 @@ pub fn read_compose(text: str, vars: Vec<Pair>) -> Vec<Service> {
         let inside = "${engine.default_port()}"
         let port = ""
         let own: Vec<Pair> = []
+        let files: Vec<str> = []
         let top: Vec<str> = ["services", n.clone()]
         for l in y {
-            if l.path.len() < 4 || !under(l.path, top) { continue }
+            if l.path.len() < 3 || !under(l.path, top) { continue }
             let v = fill_vars(l.value, vars)
+            // One name, a list of them, or a list of blocks with a path.
+            if l.path[2] == "env_file" && (l.path.len() < 5 || l.path[4] == "path") { files.push(v.clone()) }
+            if l.path.len() < 4 { continue }
             if l.path[2] == "environment" {
                 let e = find_byte(v, '=', 0)
-                let listed = l.path[3].byte(0) >= '0' && l.path[3].byte(0) <= '9'
+                let listed = digits(l.path[3])
                 if !listed { own.push(Pair { key: l.path[3].clone(), value: v.clone() }) }
                 else if e < v.len() { own.push(Pair { key: slice_text(v, 0, e), value: slice_text(v, e + 1, v.len()) }) }
                 else { own.push(Pair { key: v.clone(), value: lookup(vars, v) ?? "" }) }
@@ -391,7 +400,7 @@ pub fn read_compose(text: str, vars: Vec<Pair>) -> Vec<Service> {
                 if leaf(y, t) == inside { port = v }
             }
         }
-        out.push(Service { name: n.clone(), engine, port, vars: own })
+        out.push(Service { name: n.clone(), engine, port, vars: own, files })
     }
     out
 }
@@ -423,7 +432,7 @@ priv fn from_service(v: Service, file: str) -> ProjectDb {
 /// Fills in `ENV["X"]` and `ENV.fetch("X") { "default" }` in a Rails setting. Other Ruby gives "".
 priv fn erb(text: str, vars: Vec<Pair>) -> str {
     let at = 0u64
-    while at + 3 <= text.len() && slice_text(text, at, at + 3) != "<%=" { at = next_char(text, at) }
+    while at + 3 <= text.len() && !(text.byte(at) == '<' && text.byte(at + 1) == '%' && text.byte(at + 2) == '=') { at += 1 }
     if at + 3 > text.len() { return text.clone() }
     let quoted: Vec<str> = []
     let i = at
@@ -521,11 +530,20 @@ pub fn saved_match(all: Vec<Profile>, p: Profile) -> Option<Profile> {
     .None
 }
 
-/// Settings that say production are opened read-only, unless the person decides otherwise.
+/// Settings that say production start read-only and closed to AI, unless the person decides otherwise.
 priv fn careful(f: ProjectDb) -> ProjectDb {
-    let w = std.text.ascii_lower_str(f.from)
-    if !w.contains("prod") && !w.contains("live") { return f.clone() }
-    ProjectDb { profile: Profile { read_only: true, color: 3, ..f.profile.clone() }, password: f.password.clone(), from: f.from.clone() }
+    // Whole words only, so PRODUCT_DB_URL doesn't count.
+    let live = false
+    let low = std.text.ascii_lower_str(f.from)
+    let from = 0u64
+    for i in 0..low.len() + 1 {
+        if i < low.len() && low.byte(i) >= 'a' && low.byte(i) <= 'z' { continue }
+        let word = slice_text(low, from, i)
+        if word == "prod" || word == "production" || word == "live" { live = true }
+        from = i + 1
+    }
+    if !live { return f.clone() }
+    ProjectDb { profile: Profile { read_only: true, ai: .Off, color: 3, ..f.profile.clone() }, password: f.password.clone(), from: f.from.clone() }
 }
 
 /// Looks through a project's folder, a few levels deep.
@@ -566,7 +584,11 @@ pub fn scan_project(root: str) -> Scan needs { std.sys.Fs } {
                 }
             }
             if (low.starts_with("docker-compose") || low.starts_with("compose")) && (low.ends_with(".yml") || low.ends_with(".yaml")) {
-                for v in read_compose(small_text(path), env) {
+                for w in read_compose(small_text(path), env) {
+                    let v = w.clone()
+                    v.vars = []
+                    for n in w.files { if !n.starts_with("/") { for x in read_env(small_text(std.path.join(dir, n))) { v.vars.push(x.clone()) } } }
+                    for x in w.vars { v.vars.push(x.clone()) }
                     if v.port.is_empty() { out.notes.push("${v.name} in $pre${f.name} has no port open on this Mac.") } else { raw.push(from_service(v, "$pre${f.name}")) }
                     services.push(v.clone())
                 }
@@ -589,12 +611,12 @@ pub fn scan_project(root: str) -> Scan needs { std.sys.Fs } {
         // Inside Compose a service is reached by its name, which means nothing on this Mac.
         for v in services { if v.name == f.profile.host && !v.port.is_empty() { f.profile.host = "127.0.0.1"; f.profile.port = v.port.clone() } }
         if f.profile.host == "host.docker.internal" { f.profile.host = "127.0.0.1" }
-        f.profile.name = if f.profile.engine is .Sqlite { "$name ${stem(f.profile.path)}" } else { name.clone() }
+        f.profile.name = if f.profile.engine is .Sqlite { "$name ${stem(f.profile.path)}" } else if f.profile.read_only { "$name production" } else { name.clone() }
         let twice = false
         for i in 0..out.found.len() { if same_place(out.found[i].profile, f.profile) {
             twice = true
             if out.found[i].password.is_empty() && !f.password.is_empty() { out.found[i].password = f.password.clone() }
-            if f.profile.read_only { out.found[i].profile.read_only = true }
+            if f.profile.read_only { out.found[i].profile.read_only = true; out.found[i].profile.ai = .Off }
         } }
         if !twice { out.found.push(move f) }
     }
