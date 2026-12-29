@@ -1409,15 +1409,31 @@ priv fn keep_query(mut s: State, c: u64, t: u64, name: str, mut fx: Vec<Fx>) {
     s.toast("Saved $name", .Good)
 }
 
+priv fn is_whole_call(h: Hint, word: str) -> bool {
+    h.kind is .Function && std.text.ascii_lower_str(h.text.replace("(", "").replace(")", "")) == std.text.ascii_lower_str(word)
+}
+
 priv fn take_hint(mut s: State, c: u64, t: u64, i: u64) {
     if i >= s.hints.len() { return }
     let engine = s.conns[c].profile.engine
     let h = s.hints[i].clone()
     let p = s.conns[c].tabs[t].editor.partial()
+    let to = s.conns[c].tabs[t].editor.caret
+    if h.kind is .Function {
+        // The caret goes between the brackets when there is something to fill in.
+        let name = h.text.replace("(", "").replace(")", "")
+        let e = s.conns[c].tabs[t].editor
+        let has = to < e.text.len() && e.text.byte(to) == '('
+        let calls = name != h.text && !has
+        s.conns[c].tabs[t].editor.replace(p.from, to, if calls { "$name()" } else { name })
+        if calls && !h.text.ends_with(")") { let inside = s.conns[c].tabs[t].editor.caret - 1; s.conns[c].tabs[t].editor.move_to(inside, false) }
+        s.hints = []
+        s.focus = .Some(.Editor)
+        return
+    }
     // Names that aren't plain lower-case words need quoting to survive.
     let plain = h.kind is .Keyword || is_simple(h.text, engine)
     let text = if plain { h.text.clone() } else { quote_ident(h.text, engine) }
-    let to = s.conns[c].tabs[t].editor.caret
     s.conns[c].tabs[t].editor.replace(p.from, to, text)
     s.hints = []
     s.focus = .Some(.Editor)
@@ -1652,6 +1668,8 @@ priv fn on_editor(mut s: State, c: u64, t: u64, move ev: Ed, w: f32, h: f32, mut
             match key {
                 .Down => { s.hint = (s.hint + 1) % s.hints.len(); return }
                 .Up => { s.hint = (s.hint + s.hints.len() - 1) % s.hints.len(); return }
+                // A name typed in full, such as an alias called `total`, never becomes a call by Return.
+                .Enter if s.hint == 0 && is_whole_call(s.hints[0], s.conns[c].tabs[t].editor.partial().word) => {}
                 .Enter | .Tab => { let i = s.hint; take_hint(mut s, c, t, i); return }
                 _ => {}
             }

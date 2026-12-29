@@ -2,7 +2,7 @@
 namespace tablehatch
 
 @derive(Copy, Eq, Show)
-pub enum HintKind { Column, Table, Keyword }
+pub enum HintKind { Column, Table, Keyword, Function }
 
 pub struct Hint { pub text: str, pub note: str = "", pub kind: HintKind = .Keyword, pub score: u64 = 0 }
 
@@ -71,7 +71,9 @@ priv fn bare(s: str) -> str {
     if s.len() >= 2 && (s.starts_with("`") || s.starts_with("\"")) { slice_text(s, 1, s.len() - 1) } else { s.clone() }
 }
 
-const COMMON: str = "SELECT FROM WHERE AND OR NOT IN IS NULL AS ON JOIN LEFT INNER GROUP BY ORDER HAVING LIMIT OFFSET UNION ALL DISTINCT INSERT INTO VALUES UPDATE SET DELETE CREATE TABLE VIEW INDEX DROP ALTER BEGIN COMMIT ROLLBACK CASE WHEN THEN ELSE END LIKE BETWEEN EXISTS DESC ASC WITH EXPLAIN COUNT SUM AVG MIN MAX COALESCE CAST LOWER UPPER LENGTH ROUND CURRENT_TIMESTAMP"
+const COMMON: str = "SELECT FROM WHERE AND OR NOT IN IS NULL AS ON JOIN LEFT INNER GROUP BY ORDER HAVING LIMIT OFFSET UNION ALL DISTINCT INSERT INTO VALUES UPDATE SET DELETE CREATE TABLE VIEW INDEX DROP ALTER BEGIN COMMIT ROLLBACK CASE WHEN THEN ELSE END LIKE BETWEEN EXISTS DESC ASC WITH EXPLAIN"
+/// The functions that go above rarer ones with the same first letters.
+const USUAL: str = " count( sum( avg( min( max( coalesce( now() cast( lower( upper( length( round( concat( "
 
 /// Up to `most` suggestions for the word before the caret, best first.
 pub fn suggest(e: Editor, cat: Catalog, engine: Engine, most: u64) -> Vec<Hint> {
@@ -92,13 +94,36 @@ pub fn suggest(e: Editor, cat: Catalog, engine: Engine, most: u64) -> Vec<Hint> 
     if owner.is_empty() {
         if p.word.is_empty() { return [] }
         for o in cat.objects { offer(mut out, o.name, if o.kind is .View { "view" } else { "table" }, .Table, p.word, if wants_table(e, p.word) { 400 } else { 30 }) }
-        for k in COMMON.split(" ") { offer(mut out, k, "", .Keyword, p.word, 0) }
+        for k in COMMON.split(" ") { offer(mut out, k, "", .Keyword, p.word, 20) }
+        if takes_call(e, p.from, engine) {
+            // Capitals follow what is typed so far.
+            let loud = p.word == std.text.ascii_upper_str(p.word) && p.word != std.text.ascii_lower_str(p.word)
+            for f in functions_of(engine, cat.version) { offer(mut out, if loud { std.text.ascii_upper_str(f) } else { f }, "function", .Function, p.word, if USUAL.contains(" $f ") { 20 } else { 0 }) }
+        }
     }
     out.sort_by(|a, b| if a.score != b.score { b.score.cmp(a.score) } else { a.text.cmp(b.text) })
     if out.len() > most { out.truncate(most) }
     // Nothing to add once the word is already complete.
     if out.len() == 1 && std.text.ascii_lower_str(out[0].text) == std.text.ascii_lower_str(p.word) { return [] }
     out
+}
+
+/// True where a function call can stand: not in a comment or a string, not first in a statement, and
+/// not right after a name or a value, where an alias goes.
+priv fn takes_call(e: Editor, from: u64, engine: Engine) -> bool {
+    let text = slice_text(e.text, 0, e.caret)
+    let toks = lex(text, engine)
+    if toks.len() == 0 || toks[toks.len() - 1].from != from { return false }
+    let i = toks.len() - 1
+    while i > 0 {
+        i -= 1
+        let t = toks[i]
+        if t.kind is .Space | .Comment { continue }
+        let w = std.text.ascii_lower_str(slice_text(text, t.from, t.to))
+        if t.kind is .Keyword { return !(w == "as" || w == "into" || w == "update" || w == "table" || w == "end" || w == "null") }
+        return t.kind is .Punct && w != ")" && w != ";" && w != "."
+    }
+    false
 }
 
 /// The word being typed is where a table's name goes, so tables beat even a keyword typed in full.
@@ -112,8 +137,9 @@ priv fn wants_table(e: Editor, word: str) -> bool {
 }
 
 priv fn offer(mut out: Vec<Hint>, text: str, note: str, kind: HintKind, word: str, bonus: u64) {
-    let s = fuzzy(text, word)
-    if s == 0 || (kind is .Keyword && !std.text.ascii_lower_str(text).starts_with(std.text.ascii_lower_str(word))) { return }
+    // The brackets of a function aren't part of its name.
+    let s = fuzzy(if kind is .Function { text.replace("(", "").replace(")", "") } else { text }, word)
+    if s == 0 || (kind is .Keyword | .Function && !std.text.ascii_lower_str(text).starts_with(std.text.ascii_lower_str(word))) { return }
     for h in out { if h.text == text && h.kind == kind { return } }
     out.push(Hint { text: text.clone(), note: note.clone(), kind, score: s + bonus })
 }

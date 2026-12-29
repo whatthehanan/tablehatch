@@ -12,7 +12,7 @@ test "columns follow their table's alias" {
     e.move_to(9, false)
     let got = suggest(e, shop(), .Sqlite, 10)
     assert got.len() == 3 && got[0].text == "id" && got[0].note == "orders"
-    let other = Editor.of("select x from users; select tot")
+    let other = Editor.of("select x from users; select ema")
     assert suggest(other, shop(), .Sqlite, 10).len() == 0
 }
 
@@ -30,4 +30,40 @@ test "mentions cover commas, schemas and quoting" {
     assert m[0].table == "a" && m[0].alias == "x"
     assert m[1].table == "b" && m[1].alias == "b"
     assert m[2].table == "d"
+}
+
+priv fn at_end(text: str, e: Engine) -> Vec<Hint> { suggest(Editor.of(text), shop(), e, 8) }
+priv fn has(h: Vec<Hint>, text: str) -> bool { for x in h { if x.text == text { return true } }; false }
+
+test "functions are suggested for the database that has them" {
+    assert has(at_end("select no", .Mysql), "now()") && has(at_end("select no", .Postgres), "now()")
+    assert !has(at_end("select no", .Sqlite), "now()")
+    assert has(at_end("select now", .Mysql), "now()")
+    assert has(at_end("select date_tr", .Postgres), "date_trunc(") && !has(at_end("select date_tr", .Mysql), "date_trunc(")
+    assert has(at_end("select strf", .Sqlite), "strftime(")
+    assert has(at_end("select 1 where a > CO", .Mysql), "COUNT(")
+    assert at_end("select cou", .Postgres)[0].text == "count("
+    let maria = Catalog { version: "11.7.2-MariaDB" }
+    assert suggest(Editor.of("select any_v"), maria, .Mysql, 8).len() == 0
+    assert suggest(Editor.of("select media"), maria, .Mysql, 8)[0].text == "median("
+}
+
+test "no function is suggested where none can stand" {
+    for text in ["no", "select 1; no", "select a no", "select 1 no", "select a as no", "select x.no", "-- no", "select 'no", "insert into no", "select f(1) no"] {
+        assert !has(at_end(text, .Mysql), "now()")
+    }
+    // Common keywords stay above functions with the same start.
+    assert at_end("select 1 where a i", .Mysql)[0].kind is .Keyword
+}
+
+test "every function is listed once, for every database" {
+    for e in [Engine.Sqlite, Engine.Mysql, Engine.Postgres] {
+        for v in ["", "MariaDB"] {
+            let all = functions_of(e, v)
+            for i in 0..all.len() {
+                assert !all[i].is_empty()
+                for j in 0..i { assert all[i] != all[j] }
+            }
+        }
+    }
 }

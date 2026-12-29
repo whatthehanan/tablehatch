@@ -68,7 +68,7 @@ Both databases must be of the same kind, and the tables must already exist in th
 
 ![A query result with one changed cell and one row marked for deletion, waiting to be committed](docs/images/results.png)
 
-- Highlighting, formatting, and autocomplete that knows your tables, columns and aliases.
+- Highlighting, formatting, and autocomplete that knows your tables, columns and aliases, and your database's functions.
 - Run one statement, a selection or everything. Each statement gets its own result.
 - Edit rows right in a result, as in a table. TableHatch can do that when they come from one table and its primary key is among the columns, even when columns are renamed. Other results have a lock that says why not.
 - Stop a slow query without freezing the window.
