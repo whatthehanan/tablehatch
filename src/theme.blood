@@ -35,7 +35,10 @@ pub struct Pal {
     pub keyword: ui.Color
     pub string: ui.Color
     pub number: ui.Color
+    /// Functions and data types.
     pub func: ui.Color
+    pub table: ui.Color
+    pub column: ui.Color
 }
 
 fn rgb(hex: u32) -> ui.Color { ui.Color.from_rgb(hex, 1.0) }
@@ -47,7 +50,7 @@ pub fn pal(light: bool) -> Pal {
             line: ui.Color.srgb(20, 24, 36, 0.19), hover: ui.Color.srgb(20, 24, 36, 0.10), press: ui.Color.srgb(20, 24, 36, 0.19), stripe: ui.Color.srgb(20, 24, 36, 0.035), well: rgb(0xFFFFFFu32)
             text: rgb(0x1D1F25u32), dim: rgb(0x5C606Bu32), faint: rgb(0x8A8E99u32), accent: rgb(0x2F6BEBu32), sel: ui.Color.srgb(47, 107, 235, 0.20)
             amber: rgb(0xB26A00u32), red: rgb(0xCB2F3Bu32), green: rgb(0x1D8A4Eu32)
-            keyword: rgb(0x8B3FD1u32), string: rgb(0x1D7F4Bu32), number: rgb(0xB4540Au32), func: rgb(0x2563C9u32)
+            keyword: rgb(0x8B3FD1u32), string: rgb(0x1D7F4Bu32), number: rgb(0xB4540Au32), func: rgb(0x2563C9u32), table: rgb(0x856404u32), column: rgb(0x0B7A8Cu32)
         }
     }
     Pal {
@@ -55,7 +58,7 @@ pub fn pal(light: bool) -> Pal {
         line: ui.Color.srgb(255, 255, 255, 0.021), hover: ui.Color.srgb(255, 255, 255, 0.013), press: ui.Color.srgb(255, 255, 255, 0.034), stripe: ui.Color.srgb(255, 255, 255, 0.0035), well: rgb(0x141519u32)
         text: rgb(0xE8E9EDu32), dim: rgb(0xA3A6B1u32), faint: rgb(0x747883u32), accent: rgb(0x6C9BFFu32), sel: ui.Color.srgb(108, 155, 255, 0.085)
         amber: rgb(0xF0B35Au32), red: rgb(0xFF7A80u32), green: rgb(0x5FD495u32)
-        keyword: rgb(0xC79BFFu32), string: rgb(0x8FD6A4u32), number: rgb(0xF2B27Au32), func: rgb(0x7DB6FFu32)
+        keyword: rgb(0xC79BFFu32), string: rgb(0x8FD6A4u32), number: rgb(0xF2B27Au32), func: rgb(0x7DB6FFu32), table: rgb(0xEBDC8Cu32), column: rgb(0x86D9DEu32)
     }
 }
 

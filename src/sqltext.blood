@@ -4,8 +4,9 @@ namespace tablehatch
 @derive(Copy, Eq, Show)
 pub struct Span { pub from: u64, pub to: u64 }
 
+/// `lex` never gives `Table`, `Column` or `Type`. Those are only colors, from `colored`.
 @derive(Copy, Eq, Show)
-pub enum Tok { Space, Word, Keyword, Func, Text, Ident, Number, Comment, Punct }
+pub enum Tok { Space, Word, Keyword, Func, Text, Ident, Number, Comment, Punct, Table, Column, Type }
 
 @derive(Copy, Eq, Show)
 pub struct Token { pub kind: Tok, pub from: u64, pub to: u64 }

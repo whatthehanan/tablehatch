@@ -1,0 +1,79 @@
+namespace tablehatch
+
+/// Every name, function and type with a letter for its color: `now:f` is a function, `t` a table,
+/// `c` a column, `y` a type and `-` plain text.
+priv fn colors(sql: str, e: Engine) -> str {
+    let out = ""
+    for t in colored(sql, e) {
+        let mark = match t.kind { .Func => "f", .Table => "t", .Column => "c", .Type => "y", .Word | .Ident => "-", _ => "" }
+        if mark.is_empty() { continue }
+        if !out.is_empty() { out.push(" ") }
+        out.push("${slice_text(sql, t.from, t.to)}:$mark")
+    }
+    out
+}
+
+const ALL: [Engine; 3] = [.Sqlite, .Mysql, .Postgres]
+
+test "function calls are colored however they are written" {
+    for e in ALL {
+        assert colors("select now(), NOW (), count(*), app.total(1)", e) == "now:f NOW:f count:f app:- total:f"
+        assert colors("select coalesce\n(1) /* x */, f /* y */ (1)", e) == "coalesce:f f:f"
+        assert colors("select current_timestamp, CURRENT_DATE", e) == "current_timestamp:f CURRENT_DATE:f"
+        assert colors("select replace('a', 'x', 'y'), left('a', 2), if(1, 1, 2)", e) == "replace:f left:f if:f"
+        assert colors("select 1 from generate_series(1, 3) g join t on lower(t.a) = g", e) == "generate_series:f g:t t:t lower:f t:t a:c g:c"
+    }
+}
+
+test "tables, their aliases and columns are told apart" {
+    for e in ALL {
+        assert colors("select c.name, total as spent from shop.customers c join orders as o on o.customer_id = c.id, items i where i.id > 1 order by spent, name", e)
+            == "c:t name:c total:c spent:c shop:- customers:t c:t orders:t o:t o:t customer_id:c c:t id:c items:t i:t i:t id:c spent:c name:c"
+        assert colors("select shop.orders.id from orders", e) == "shop:- orders:t id:c orders:t"
+        assert colors("insert into orders (id, total) values (1, now())", e) == "orders:t id:c total:c now:f"
+        assert colors("update orders set total = 1 where id = 2", e) == "orders:t total:c id:c"
+        assert colors("delete from orders where id = 2", e) == "orders:t id:c"
+        assert colors("with recent (a) as (select id from orders), b as (select 1) select a from recent", e) == "recent:t a:c id:c orders:t b:t a:c recent:t"
+        assert colors("select x.a from (select a from t) x where a in (select b from u)", e) == "x:t a:c a:c t:t x:t a:c b:c u:t"
+    }
+    assert colors("select `a b` from `my table`", .Mysql) == "`a b`:c `my table`:t"
+    assert colors("select \"a b\" from \"my table\"", .Postgres) == "\"a b\":c \"my table\":t"
+}
+
+test "a FROM that names no table is left alone" {
+    assert colors("select extract(epoch from made) from orders", .Postgres) == "extract:f epoch:c made:c orders:t"
+    assert colors("select a is distinct from b from t", .Postgres) == "a:c b:c t:t"
+    assert colors("insert into t (a) values (1) on conflict (a) do update set a = excluded.a", .Postgres) == "t:t a:c a:c a:c excluded:t a:c"
+}
+
+test "types are colored where a type goes, and columns named like one are not" {
+    for e in ALL {
+        assert colors("create table if not exists t (id int primary key, name varchar(20), at timestamp default now(), u int references users (id), check (id > 0))", e)
+            == "t:t id:c int:y name:c varchar:y at:c timestamp:y now:f u:c int:y users:t id:c id:c"
+        assert colors("select date, t.text, cast(a as decimal(10, 2)), date(b) from t", e) == "date:c t:t text:c a:c decimal:y date:f b:c t:t"
+        assert colors("alter table t add column n bigint", e) == "t:t n:c bigint:y"
+    }
+    assert colors("select a::text, date '2026-01-01', b at time zone 'utc' from t", .Postgres) == "a:c text:y date:y b:c t:t"
+    assert colors("create table t (s mood, d double precision)", .Postgres) == "t:t s:c mood:y d:c double:y precision:y"
+}
+
+test "names in other statements" {
+    for e in ALL {
+        assert colors("create index by_a on t (a, lower(b)); select f(1)", e) == "by_a:- t:t a:c lower:f b:c f:f"
+        assert colors("create view v as select a from t", e) == "v:t a:c t:t"
+        assert colors("drop table a, b", e) == "a:t b:t"
+        assert colors("begin; update t set a = 1; commit", e) == "t:t a:c"
+    }
+}
+
+test "coloring covers every byte, whatever is typed" (seed: u64, mut random: std.Tape) {
+    let sql = ""
+    let parts: [str; 16] = ["select ", "from ", "a", ".", ", ", "(", ")", ";", "'x'", "\"q\" ", "as ", "int ", "with ", "create table ", "é ", "-- x\n"]
+    for _ in 0..random.pick(24) { sql.push(parts[random.pick(16)]) }
+    let at: u64 = 0
+    for t in colored(sql, .Postgres) {
+        assert t.from == at && t.to > t.from
+        at = t.to
+    }
+    assert at == sql.len()
+}
