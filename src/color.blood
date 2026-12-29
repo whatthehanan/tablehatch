@@ -7,7 +7,7 @@ const CALLED: str = " left right replace if truncate database schema charset "
 /// Functions that need no brackets.
 const BARE_CALLS: str = " current_timestamp current_date current_time current_user session_user localtime localtimestamp "
 /// Operators that `lex` takes for names.
-const OPERATORS: str = " nulls escape div rlike regexp similar isnull notnull separator materialized "
+const OPERATORS: str = " nulls escape div rlike regexp similar isnull notnull separator materialized duplicate "
 const TYPES: str = " int integer tinyint smallint mediumint bigint int2 int4 int8 serial bigserial smallserial decimal numeric dec real float float4 float8 double precision money bit bool boolean char character varchar varying nchar nvarchar text tinytext mediumtext longtext clob blob tinyblob mediumblob longblob binary varbinary bytea date time timestamp timestamptz timetz datetime year uuid json jsonb xml enum inet cidr macaddr point geometry tsvector tsquery oid regclass unsigned signed zerofill "
 /// Clauses after which a comma no longer brings another table.
 const ENDS_FROM: str = " where group order having limit set values union except intersect window returning fetch offset for "
@@ -126,7 +126,9 @@ pub fn colored(sql: str, engine: Engine) -> Vec<Token> {
             }
             else if next == '(' && !quoted { shown = if prev == "index" || prev == "key" || prev == "unique" || prev == ")" { Tok.Word } else { Tok.Func } }
             else if !quoted && !dotted && among(BARE_CALLS, low) { shown = .Func }
-            else if !quoted && !dotted && rows && (among(OPERATORS, low) || (low == "last" && prev == "nulls") || (low == "at" && ahead == "time") || (low == "time" && prev == "at") || (low == "zone" && prev == "time")) { shown = .Keyword }
+            else if !quoted && !dotted && rows && (among(OPERATORS, low) || (low == "last" && prev == "nulls") || (low == "skip" && ahead == "locked") || (low == "locked" && prev == "skip") || (low == "nowait" && (prev == "update" || prev == "share")) || (low == "at" && ahead == "time") || (low == "time" && prev == "at") || (low == "zone" && prev == "time")) { shown = .Keyword }
+            // The part in `extract(year from x)`.
+            else if !at.query && prev == "(" && k < toks.len() && toks[k].kind is .Keyword && std.text.ascii_lower_str(slice_text(sql, toks[k].from, toks[k].to)) == "from" { shown = .Word }
             // The unit in `interval 1 day`.
             else if prev2 == "interval" && was is .Number | .Text { shown = .Word }
             else if rows || dotted { shown = .Column }

@@ -41,9 +41,19 @@ test "tables, their aliases and columns are told apart" {
 }
 
 test "a FROM that names no table is left alone" {
-    assert colors("select extract(epoch from made) from orders", .Postgres) == "extract:f epoch:c made:c orders:t"
+    assert colors("select extract(epoch from made) from orders", .Postgres) == "extract:f epoch:- made:c orders:t"
     assert colors("select a is distinct from b from t", .Postgres) == "a:c b:c t:t"
     assert colors("insert into t (a) values (1) on conflict (a) do update set a = excluded.a", .Postgres) == "t:t a:c a:c a:c excluded:t a:c"
+}
+
+test "words that only belong to a clause are not columns" {
+    for e in ALL {
+        assert colors("select a from t order by a desc nulls last for update skip locked", e) == "a:c t:t a:c"
+        assert colors("select a from t for update nowait", e) == "a:c t:t"
+        assert colors("select skip, locked from t", e) == "skip:c locked:c t:t"
+        assert colors("select a + interval '1' day from t", e) == "a:c day:- t:t"
+    }
+    assert colors("insert into t (a) values (1) on duplicate key update a = values(a)", .Mysql) == "t:t a:c a:c a:c"
 }
 
 test "types are colored where a type goes, and columns named like one are not" {
