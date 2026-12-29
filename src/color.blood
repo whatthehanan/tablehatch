@@ -1,0 +1,162 @@
+/// Which color each word gets: tables, columns, types and function calls, told apart by where they
+/// stand. Everything that acts on SQL uses `lex`, so a change of colors can't change what runs.
+namespace tablehatch
+
+/// Keywords that are also functions when a bracket follows right away.
+const CALLED: str = " left right replace if truncate database schema charset "
+/// Functions that need no brackets.
+const BARE_CALLS: str = " current_timestamp current_date current_time current_user session_user localtime localtimestamp "
+/// Operators that `lex` takes for names.
+const OPERATORS: str = " nulls escape div rlike regexp similar isnull notnull separator materialized duplicate "
+const TYPES: str = " int integer tinyint smallint mediumint bigint int2 int4 int8 serial bigserial smallserial decimal numeric dec real float float4 float8 double precision money bit bool boolean char character varchar varying nchar nvarchar text tinytext mediumtext longtext clob blob tinyblob mediumblob longblob binary varbinary bytea date time timestamp timestamptz timetz datetime year uuid json jsonb xml enum inet cidr macaddr point geometry tsvector tsquery oid regclass unsigned signed zerofill "
+/// Clauses after which a comma no longer brings another table.
+const ENDS_FROM: str = " where group order having limit set values union except intersect window returning fetch offset for "
+/// Words that may stand between, say, TABLE and the table's name.
+const SKIPPED: str = " if not exists only ignore lateral low_priority "
+
+/// What is known inside one pair of brackets, or outside all of them.
+@derive(Copy)
+priv struct Scope {
+    /// SELECT, UPDATE or DELETE was here, so FROM names tables. In `extract(year from x)` it doesn't.
+    query: bool = false
+    /// The next name is a table.
+    table_next: bool = false
+    /// A comma brings another table.
+    listing: bool = false
+    /// The next name is the alias of the table before it.
+    alias_next: bool = false
+    /// Between WITH and its statement.
+    with: bool = false
+    /// The column definitions of CREATE TABLE.
+    defs: bool = false
+    /// A function that stands where a table does.
+    source: bool = false
+}
+
+priv fn among(list: str, word: str) -> bool { !word.is_empty() && word.len() <= 24 && list.contains(" $word ") }
+
+priv fn names(k: Tok) -> bool { k is .Word | .Func | .Ident | .Table | .Column }
+
+/// The next token that means something after `i`, or the number of tokens.
+priv fn after_gap(toks: Vec<Token>, i: u64) -> u64 {
+    let k = i + 1
+    while k < toks.len() && toks[k].kind is .Space | .Comment { k += 1 }
+    k
+}
+
+pub fn colored(sql: str, engine: Engine) -> Vec<Token> {
+    let toks = lex(sql, engine)
+    let b: [u8] = sql
+    let outer: Vec<Scope> = []
+    let at = Scope {}
+    // The first word of the statement.
+    let head = ""
+    // The token before this one, the one before that, and what kind it turned out to be.
+    let prev = ""
+    let prev2 = ""
+    let was: Tok = .Space
+    // The statement reads or writes rows, so a loose name is a column.
+    let rows = false
+    // CREATE INDEX and CREATE TRIGGER name their table after ON.
+    let on_table = false
+    let i = 0u64
+    while i < toks.len() {
+        let t = toks[i]
+        if t.kind is .Space | .Comment { i += 1; continue }
+        let plain = t.kind is .Word | .Func | .Keyword | .Punct && t.to - t.from <= 64
+        let low = if plain { std.text.ascii_lower_str(slice_text(sql, t.from, t.to)) } else { "" }
+        let k = after_gap(toks, i)
+        let next: u8 = if k < toks.len() { b[toks[k].from] } else { 0 }
+        let dotted = prev == "."
+        let shown = t.kind
+        if low == ";" {
+            outer = []
+            at = Scope {}
+            head = ""; prev = ""; prev2 = ""; was = .Space
+            rows = false; on_table = false
+            i += 1
+            continue
+        }
+        if head.is_empty() {
+            head = if low.is_empty() { "?" } else { low.clone() }
+            rows = head == "select" || head == "insert" || head == "replace" || head == "update" || head == "delete" || head == "with"
+            at.with = head == "with"
+            at.query = head == "show"
+        }
+        let ddl = head == "create" || head == "alter" || head == "declare"
+        if low == "(" {
+            let inner = Scope { defs: head == "create" && at.alias_next && !rows && !on_table && outer.len() == 0, source: at.alias_next && was is .Func }
+            at.table_next = false
+            at.alias_next = false
+            outer.push(at)
+            at = inner
+        } else if low == ")" {
+            let table = at.query || at.source
+            if outer.len() > 0 { at = outer[outer.len() - 1]; outer.truncate(outer.len() - 1) }
+            at.alias_next = table && at.listing
+        } else if low == "," {
+            at.alias_next = false
+            at.table_next = at.listing
+        } else if t.kind is .Keyword && !dotted {
+            if next == '(' && k == i + 1 && among(CALLED, low) && !at.table_next && prev != "into" { shown = .Func }
+            else { keyword(low, prev, head, on_table, mut at) }
+            if low == "select" && head != "grant" && head != "revoke" { rows = true }
+            if head == "create" && (low == "index" || low == "trigger") { on_table = true }
+        } else if t.kind is .Word | .Func | .Ident | .Keyword {
+            let quoted = t.kind is .Ident
+            let ahead = if k < toks.len() && toks[k].kind is .Word { std.text.ascii_lower_str(slice_text(sql, toks[k].from, toks[k].to)) } else { "" }
+            if at.table_next {
+                // In `shop.orders` only the last name is the table.
+                if next == '.' { shown = .Word }
+                else {
+                    shown = if next == '(' && at.listing && prev != "into" { Tok.Func } else { Tok.Table }
+                    at.table_next = false
+                    at.alias_next = true
+                }
+            }
+            else if at.with && (prev == "with" || prev == "recursive" || prev == ",") { shown = .Table }
+            else if at.alias_next && rows && !dotted && next != '.' { shown = .Table; at.alias_next = false }
+            else if !quoted && !dotted && among(TYPES, low) && (was is .Type || prev == ":" || prev == "type" || prev == "returns" || (ddl && names(was)) || (k < toks.len() && toks[k].kind is .Text) || (prev == "as" && (next == ')' || next == '(' || next == '[' || among(TYPES, ahead)))) { shown = .Type }
+            else if at.defs && was is .Column { shown = .Type }
+            else if next == '.' {
+                // The owner of a column. The one before that is a schema, and so is the owner of a function.
+                let n = after_gap(toks, k)
+                let m = if n < toks.len() { after_gap(toks, n) } else { n }
+                shown = if m < toks.len() && (b[toks[m].from] == '.' || b[toks[m].from] == '(') { Tok.Word } else { Tok.Table }
+            }
+            else if next == '(' && !quoted { shown = if prev == "index" || prev == "key" || prev == "unique" || prev == ")" { Tok.Word } else { Tok.Func } }
+            else if !quoted && !dotted && among(BARE_CALLS, low) { shown = .Func }
+            else if !quoted && !dotted && rows && (among(OPERATORS, low) || (low == "last" && prev == "nulls") || (low == "skip" && ahead == "locked") || (low == "locked" && prev == "skip") || (low == "nowait" && (prev == "update" || prev == "share")) || (low == "at" && ahead == "time") || (low == "time" && prev == "at") || (low == "zone" && prev == "time")) { shown = .Keyword }
+            // The part in `extract(year from x)`.
+            else if !at.query && prev == "(" && k < toks.len() && toks[k].kind is .Keyword && std.text.ascii_lower_str(slice_text(sql, toks[k].from, toks[k].to)) == "from" { shown = .Word }
+            // The unit in `interval 1 day`.
+            else if prev2 == "interval" && was is .Number | .Text { shown = .Word }
+            else if rows || dotted { shown = .Column }
+            else if ddl && (if at.defs { prev == "(" || prev == "," } else { outer.len() > 0 || prev == "column" || prev == "add" }) { shown = .Column }
+            else if quoted { shown = .Ident } else { shown = .Word }
+        }
+        toks[i].kind = shown
+        was = shown
+        prev2 = move prev
+        prev = move low
+        i += 1
+    }
+    toks
+}
+
+/// Follows the clauses, to know where tables are named.
+priv fn keyword(low: str, prev: str, head: str, on_table: bool, mut at: Scope) {
+    if low == "as" || (at.table_next && among(SKIPPED, low)) { return }
+    at.table_next = false
+    at.alias_next = false
+    if low == "select" { at.query = true; at.with = false; at.listing = false }
+    else if low == "delete" { at.query = true; at.with = false }
+    // Not the one in ON UPDATE, FOR UPDATE or DO UPDATE.
+    else if low == "update" { if prev.is_empty() || prev == ")" || prev == "explain" || prev == "analyze" || prev == "begin" { at.query = true; at.with = false; at.table_next = true } }
+    else if low == "from" { if at.query && prev != "distinct" { at.table_next = true; at.listing = true } }
+    else if low == "join" || low == "straight_join" { at.table_next = true; at.listing = true }
+    else if low == "into" { at.with = false; at.table_next = true }
+    else if low == "table" || low == "view" || low == "references" || (low == "truncate" && head == "truncate") || (low == "describe" && head == "describe") { at.table_next = true; at.listing = head == "drop" || head == "truncate" }
+    else if low == "on" && on_table { at.table_next = true }
+    else if among(ENDS_FROM, low) { at.listing = false }
+}

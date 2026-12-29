@@ -65,7 +65,7 @@ priv fn table_tab(s: State, c: u64, t: u64, w: f32, h: f32, p: Pal, mut v: ui.Vi
             v.col("ddl", ui.Box { h: .Fixed(left), style: body }) { mut v =>
                 v.scroll("s", ui.Box { h: .Fixed(left), pad: ui.Insets { left: 6.0, top: 10.0, right: 16.0, bottom: 16.0 } }) { mut v =>
                     let adv = mono_w(mut v)
-                    let toks = lex(tab.info.ddl, engine)
+                    let toks = colored(tab.info.ddl, engine)
                     let starts = line_starts(tab.info.ddl)
                     let k = 0u64
                     for l in 0..min_u64(starts.len(), 400) {

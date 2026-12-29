@@ -13,7 +13,8 @@ pub fn mono_w(mut v: ui.View<Msg>) -> f32 {
 
 priv fn tok_color(k: Tok, p: Pal) -> ui.Color {
     match k {
-        .Keyword => p.keyword, .Func => p.func, .Text => p.string, .Number => p.number
+        .Keyword => p.keyword, .Func | .Type => p.func, .Text => p.string, .Number => p.number
+        .Table => p.table, .Column => p.column
         .Comment => p.faint, .Punct => p.dim, .Ident => p.text, _ => p.text
     }
 }
@@ -29,7 +30,7 @@ pub fn editor_view(e: Editor, sql: Option<Engine>, pressed: bool, w: f32, h: f32
     let rows = (h / LINE_H).to_u64() + 2
     let until = min_u64(top + rows, starts.len())
     // Coloring a huge script on every keystroke would be slow, so past this size it stays plain.
-    let toks: Vec<Token> = if sql is .Some(eng) && e.text.len() < 200000 { lex(e.text, eng) } else { [] }
+    let toks: Vec<Token> = if sql is .Some(eng) && e.text.len() < 200000 { colored(e.text, eng) } else { [] }
     let mine: Option<Span> = if sql is .Some(eng) { if e.has_selection() { .None } else { statement_at(split(e.text, eng), e.caret) } } else { .None }
     let (line, col) = e.line_col()
     v.stack("editor", ui.Box { h: .Fixed(h), style: clip }) { mut v =>
