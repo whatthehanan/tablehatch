@@ -333,3 +333,29 @@ test "the space bar shows and hides row details in the grid" {
         assert s.inspector == was
     }
 }
+
+/// What is in the editor after typing `text` and pressing `key`, with the caret shown as `|`.
+priv fn after_key(start: str, text: str, key: ui.KeyIn) -> str {
+    let s = opened()
+    s.conns[0].profile.engine = .Mysql
+    let fx: Vec<Fx> = []
+    update(mut s, .OpenText(start.clone()), mut fx)
+    for i in 0..text.len() { update(mut s, .Editor(.Text(slice_text(text, i, i + 1)), 900.0, 300.0), mut fx) }
+    update(mut s, .Editor(.Key { key, mods: ui.Mods {} }, 900.0, 300.0), mut fx)
+    let e = s.conns[0].tabs[1].editor
+    "${slice_text(e.text, 0, e.caret)}|${slice_text(e.text, e.caret, e.text.len())}"
+}
+
+test "a suggested function comes with its brackets" {
+    assert after_key("select 1, ", "cou", .Tab) == "select 1, count(|)"
+    assert after_key("select 1, ", "cou", .Enter) == "select 1, count(|)"
+    assert after_key("select 1, ", "COU", .Enter) == "select 1, COUNT(|)"
+    assert after_key("select 1, ", "curd", .Enter) == "select 1, curdate()|"
+    assert after_key("select 1, ", "now", .Tab) == "select 1, now()|"
+    assert after_key("select 1, ", "current_timest", .Tab) == "select 1, current_timestamp|"
+}
+
+test "Return after a whole word starts a new line, and the space bar never takes a suggestion" {
+    assert after_key("select 1, ", "now", .Enter) == "select 1, now\n|"
+    assert after_key("select 1, ", "cou ", .Enter) == "select 1, cou \n|"
+}

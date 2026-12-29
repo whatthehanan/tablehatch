@@ -207,8 +207,8 @@ priv fn hint_rows(s: State, p: Pal, mut v: ui.View<Msg>) {
         let st = v.style(ui.Style { bg: if i == s.hint { .Some(p.sel) } else { .None }, hover_bg: .Some(if i == s.hint { p.sel } else { p.hover }), pressed_bg: .Some(p.press), radius: 5.0, pad: ui.Insets.xy(7.0, 0.0) })
         v.row_ix(i, ui.Box { h: .Fixed(26.0), align: .Center, gap: 7.0, style: st }) { mut v =>
             v.on_click(.PickHint(i))
-            sym(mut v, "i", match k.kind { .Column => "character.textbox", .Table => "tablecells", .Keyword => "textformat.abc" }, 10.5, match k.kind { .Column => p.accent, .Table => p.green, .Keyword => p.faint })
-            line(mut v, "t", k.text, 12.0, ui.FACE_MONO, p.text)
+            sym(mut v, "i", match k.kind { .Column => "character.textbox", .Table => "tablecells", .Keyword => "textformat.abc", .Function => "function" }, 10.5, match k.kind { .Column => p.accent, .Table => p.green, .Keyword => p.faint, .Function => p.func })
+            line(mut v, "t", if k.kind is .Function && k.text.ends_with("(") { "${k.text}…)" } else { k.text.clone() }, 12.0, ui.FACE_MONO, p.text)
             if !k.note.is_empty() { txt(mut v, "n", k.note, 11.0, ui.FACE_REGULAR, p.faint) }
         }
     }

@@ -104,7 +104,7 @@ Every click, key press and database reply becomes a message. `update` changes th
 | `view`, `view_tabs`, `view_grid`, `view_editor`, `view_over`, `view_import` | Drawing. `view_over` has menus, dialogs and the ⌘K palette |
 | `theme` | Colors and shared building blocks |
 | `grid`, `browse` | Rows and staged edits, and the SQL for filters, sorting and pages |
-| `edit`, `sqltext`, `complete` | The editor's text, SQL parsing and formatting, autocomplete |
+| `edit`, `sqltext`, `complete`, `functions` | The editor's text, SQL parsing and formatting, autocomplete, and the functions it knows |
 | `color` | Which color each word in the editor gets |
 | `alter` | The SQL that changes a table's columns and indexes |
 | `worker`, `session` | One thread per connection, and one interface over all the databases |
